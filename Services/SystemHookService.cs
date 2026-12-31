@@ -24,6 +24,7 @@ public class SystemHookService : IDisposable
     private const int VK_SHIFT = 0x10;
     private const int VK_CONTROL = 0x11;
     private const int VK_MENU = 0x12;
+    private const int VK_TAB = 0x09;
     private const int VK_S = 0x53;
     private const uint KEYEVENTF_KEYUP = 0x0002;
 
@@ -84,6 +85,7 @@ public class SystemHookService : IDisposable
 
     private bool _winDown;
     private bool _winComboUsed;
+    private bool _swallowedSUp;
     public volatile bool IsPaused;
     public volatile bool IsMenuVisible;
     private DateTime _bypassUntilUtc = DateTime.MinValue;
@@ -99,6 +101,7 @@ public class SystemHookService : IDisposable
 
     public event Action<bool, int, int>? OnToggleRequested; // focusSearch, screenX, screenY (0,0 = primary/cursor)
     public event Action<int, int>? OnGlobalMouseDown; // screen x, y for reliable click-outside dismiss
+    public event Action? OnDismissRequested; // immediate dismiss on Alt+Tab so menu never fights switcher
 
     public SystemHookService(AppSettings settings)
     {
@@ -133,6 +136,9 @@ public class SystemHookService : IDisposable
     private void InstallHooks()
     {
         if (_disposed) return;
+        _winDown = false;
+        _winComboUsed = false;
+        _swallowedSUp = false;
         if (_kbHook != IntPtr.Zero) { UnhookWindowsHookEx(_kbHook); _kbHook = IntPtr.Zero; }
         if (_mouseHook != IntPtr.Zero) { UnhookWindowsHookEx(_mouseHook); _mouseHook = IntPtr.Zero; }
 
@@ -234,6 +240,20 @@ public class SystemHookService : IDisposable
             bool isDown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             bool isUp = msg == WM_KEYUP || msg == WM_SYSKEYUP;
 
+            // If user presses Alt+Tab while our menu is visible, hide it immediately so it never fights the switcher
+            if (IsMenuVisible && isDown && kb.vkCode == VK_TAB && (GetAsyncKeyState(VK_MENU) & 0x8000) != 0)
+            {
+                OnDismissRequested?.Invoke();
+                return CallNextHookEx(_kbHook, nCode, wParam, lParam);
+            }
+
+            // Swallow the matching S keyup if we intercepted Win+S down
+            if (_swallowedSUp && isUp && kb.vkCode == VK_S)
+            {
+                _swallowedSUp = false;
+                return (IntPtr)1;
+            }
+
             if (kb.vkCode == VK_LWIN || kb.vkCode == VK_RWIN)
             {
                 if (isDown)
@@ -246,16 +266,21 @@ public class SystemHookService : IDisposable
                 }
                 else if (isUp)
                 {
-                    bool wasSolo = _winDown && !_winComboUsed;
+                    bool noOtherMods = (GetAsyncKeyState(VK_SHIFT) & 0x8000) == 0 &&
+                                       (GetAsyncKeyState(VK_CONTROL) & 0x8000) == 0 &&
+                                       (GetAsyncKeyState(VK_MENU) & 0x8000) == 0;
+                    bool wasSolo = _winDown && !_winComboUsed && noOtherMods;
                     _winDown = false;
                     _winComboUsed = false;
 
                     if (wasSolo && _settings.InterceptWinKey)
                     {
+                        // Inject unassigned dummy key 0xE8 before letting the REAL Win UP pass through!
+                        // That suppresses the native Start menu while guaranteeing Windows ALWAYS receives
+                        // Win UP so the Win key can NEVER get stuck down!
                         keybd_event(0xE8, 0, 0, UIntPtr.Zero);
                         keybd_event(0xE8, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
                         OnToggleRequested?.Invoke(false, int.MinValue, int.MinValue);
-                        return (IntPtr)1;
                     }
                 }
             }
@@ -267,6 +292,7 @@ public class SystemHookService : IDisposable
                                    (GetAsyncKeyState(VK_MENU) & 0x8000) == 0;
                 if (kb.vkCode == VK_S && noOtherMods && _settings.InterceptWinS)
                 {
+                    _swallowedSUp = true;
                     keybd_event(0xE8, 0, 0, UIntPtr.Zero);
                     keybd_event(0xE8, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
                     OnToggleRequested?.Invoke(true, int.MinValue, int.MinValue);

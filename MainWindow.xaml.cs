@@ -60,6 +60,16 @@ public partial class MainWindow : Window
     private static extern bool SHObjectProperties(IntPtr hwnd, uint shopObjectType, string pszObjectName, string? pszPropertyPage);
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr hWnd, out WINRECT lpRect);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowEx(IntPtr parentHandle, IntPtr childAfter, string? lclassName, string? windowTitle);
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_SHOWWINDOW = 0x0040;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct WINRECT { public int Left, Top, Right, Bottom; }
@@ -194,12 +204,36 @@ public partial class MainWindow : Window
         if (!focusSearch && string.IsNullOrEmpty(SearchBox.Text))
             SwitchToView(HomeView);
 
+        // Reveal the Windows taskbar above fullscreen/borderless games (just like native Win key!)
+        BringTaskbarsToFront();
+
         Show();
         if (System.Windows.Application.Current is App appShow) appShow.Hooks.IsMenuVisible = true;
+        // Re-assert HWND_TOPMOST so our menu is ALWAYS above fullscreen games AND the taskbar
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         // Re-apply DWM Acrylic AFTER Show() so Windows 11 never drops blur after Hide()/Show()
         ApplyVisualTheme();
         PlayOpenAnimation();
         ForceForegroundAndFocusSearch();
+    }
+
+    private static void BringTaskbarsToFront()
+    {
+        try
+        {
+            foreach (var cls in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" })
+            {
+                IntPtr tb = IntPtr.Zero;
+                while ((tb = FindWindowEx(IntPtr.Zero, tb, cls, null)) != IntPtr.Zero)
+                {
+                    SetWindowPos(tb, HWND_TOPMOST, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                }
+            }
+        }
+        catch { }
     }
 
     private void ForceForegroundAndFocusSearch()

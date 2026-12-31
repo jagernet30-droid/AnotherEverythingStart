@@ -59,6 +59,10 @@ public partial class App : System.Windows.Application
         {
             Dispatcher.BeginInvoke(() => _mainWindow.HandleGlobalMouseDown(x, y));
         };
+        _hooks.OnDismissRequested += () =>
+        {
+            Dispatcher.BeginInvoke(() => _mainWindow.HideMenu());
+        };
 
         // Start Everything silently in background if installed but not running yet
         Task.Run(() => new EverythingService().EnsureEverythingStarted());
