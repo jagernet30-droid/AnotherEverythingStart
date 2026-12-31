@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -206,6 +207,16 @@ public class AppsAndRecentService
 
     public List<SearchItem> GetPinnedApps(AppSettings settings)
     {
+        if (settings.PinnedAppNames.Count == 0)
+        {
+            var imported = ImportWindows11PinnedNames();
+            if (imported.Count > 0)
+            {
+                settings.PinnedAppNames = imported;
+                settings.Save();
+            }
+        }
+
         if (settings.PinnedAppNames.Count > 0)
         {
             var mapped = new List<SearchItem>();
@@ -246,6 +257,79 @@ public class AppsAndRecentService
         return result;
     }
 
+    /// <summary>
+    /// Reads the user's REAL Windows 11 Pinned Start Menu layout in exact order via built-in Export-StartLayout (no admin needed).
+    /// </summary>
+    private List<string> ImportWindows11PinnedNames()
+    {
+        var names = new List<string>();
+        string tmp = Path.Combine(Path.GetTempPath(), $"aes_startlayout_{Guid.NewGuid():N}.json");
+        try
+        {
+            var psi = new ProcessStartInfo("powershell.exe",
+                $"-NoProfile -NonInteractive -WindowStyle Hidden -Command \"Export-StartLayout -Path '{tmp}'\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var proc = Process.Start(psi);
+            proc?.WaitForExit(4500);
+
+            if (!File.Exists(tmp)) return names;
+            using var doc = JsonDocument.Parse(File.ReadAllText(tmp));
+            if (!doc.RootElement.TryGetProperty("pinnedList", out var list) || list.ValueKind != JsonValueKind.Array)
+                return names;
+
+            foreach (var entry in list.EnumerateArray())
+            {
+                SearchItem? match = null;
+                if (entry.TryGetProperty("desktopAppLink", out var lnkProp))
+                {
+                    string raw = Environment.ExpandEnvironmentVariables(lnkProp.GetString() ?? "");
+                    string lnkName = Path.GetFileNameWithoutExtension(raw);
+                    match = _apps.FirstOrDefault(a => a.FullPath.Equals(raw, StringComparison.OrdinalIgnoreCase))
+                            ?? _apps.FirstOrDefault(a => a.Name.Equals(lnkName, StringComparison.OrdinalIgnoreCase));
+                }
+                else if (entry.TryGetProperty("packagedAppId", out var aumidProp))
+                {
+                    string aumid = aumidProp.GetString() ?? "";
+                    if (!string.IsNullOrEmpty(aumid))
+                    {
+                        match = _apps.FirstOrDefault(a =>
+                            a.LaunchTarget.EndsWith(aumid, StringComparison.OrdinalIgnoreCase) ||
+                            a.FullPath.EndsWith(aumid, StringComparison.OrdinalIgnoreCase));
+
+                        if (match == null)
+                        {
+                            string fallback = aumid switch
+                            {
+                                var s when s.Contains("immersivecontrolpanel", StringComparison.OrdinalIgnoreCase) => "Settings",
+                                var s when s.Contains("WindowsStore", StringComparison.OrdinalIgnoreCase) => "Microsoft Store",
+                                var s when s.Contains("Photos", StringComparison.OrdinalIgnoreCase) => "Photos",
+                                var s when s.Contains("Paint", StringComparison.OrdinalIgnoreCase) => "Paint",
+                                var s when s.Contains("Calculator", StringComparison.OrdinalIgnoreCase) => "Calculator",
+                                var s when s.Contains("Notepad", StringComparison.OrdinalIgnoreCase) => "Notepad",
+                                var s when s.Contains("ScreenSketch", StringComparison.OrdinalIgnoreCase) => "Snipping Tool",
+                                _ => ""
+                            };
+                            if (!string.IsNullOrEmpty(fallback))
+                                match = _apps.FirstOrDefault(a => a.Name.Equals(fallback, StringComparison.OrdinalIgnoreCase));
+                        }
+                    }
+                }
+
+                if (match != null && !names.Contains(match.Name, StringComparer.OrdinalIgnoreCase))
+                    names.Add(match.Name);
+            }
+        }
+        catch { }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
+        return names;
+    }
+
     public List<SearchItem> GetRecentFiles(int maxCount = 6)
     {
         var results = new List<SearchItem>();
@@ -279,12 +363,71 @@ public class AppsAndRecentService
                     FullPath = fi.FullName,
                     LaunchTarget = fi.FullName,
                     Category = SearchCategory.File,
-                    DateModified = fi.LastWriteTime
+                    DateModified = fi.LastWriteTime,
+                    IsRecentEntry = true
                 });
                 if (results.Count >= maxCount) break;
             }
         }
         catch { }
+
+        return results;
+    }
+
+    public List<SearchItem> GetRecentlyAddedApps(AppSettings settings, int maxCount = 3)
+    {
+        var results = new List<SearchItem>();
+        var cutoff = DateTime.Now.AddDays(-7);
+        var startDirs = new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu),
+            Environment.GetFolderPath(Environment.SpecialFolder.StartMenu)
+        };
+
+        var candidates = new List<(FileInfo File, string Name, DateTime Added)>();
+        foreach (var dir in startDirs)
+        {
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+            try
+            {
+                foreach (var path in Directory.EnumerateFiles(dir, "*.lnk", SearchOption.AllDirectories))
+                {
+                    var name = Path.GetFileNameWithoutExtension(path);
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    if (name.Contains("uninstall", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("readme", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("help", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("documentation", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (settings.HiddenRecentApps.Contains(name, StringComparer.OrdinalIgnoreCase))
+                        continue;
+
+                    var fi = new FileInfo(path);
+                    var added = fi.CreationTime > fi.LastWriteTime ? fi.CreationTime : fi.LastWriteTime;
+                    if (added >= cutoff)
+                        candidates.Add((fi, name, added));
+                }
+            }
+            catch { }
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var c in candidates.OrderByDescending(x => x.Added))
+        {
+            if (!seen.Add(c.Name)) continue;
+            results.Add(new SearchItem
+            {
+                Name = c.Name,
+                Subtitle = "App",
+                FullPath = c.File.FullName,
+                LaunchTarget = c.File.FullName,
+                Category = SearchCategory.App,
+                DateModified = c.Added,
+                IsRecentEntry = true,
+                RelativeTimeOverride = "Recently added"
+            });
+            if (results.Count >= maxCount) break;
+        }
 
         return results;
     }

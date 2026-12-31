@@ -25,6 +25,8 @@ public class SearchItem : INotifyPropertyChanged
     public DateTime? DateModified { get; set; }
     public string Glyph { get; set; } = "";
     public string Keywords { get; set; } = "";
+    public bool IsRecentEntry { get; set; }
+    public string? RelativeTimeOverride { get; set; }
 
     private ImageSource? _icon;
     public ImageSource? Icon
@@ -79,6 +81,7 @@ public class SearchItem : INotifyPropertyChanged
     {
         get
         {
+            if (!string.IsNullOrEmpty(RelativeTimeOverride)) return RelativeTimeOverride;
             if (!DateModified.HasValue) return "";
             var diff = DateTime.Now - DateModified.Value;
             if (diff.TotalMinutes < 1) return "Just now";

@@ -99,6 +99,11 @@ public partial class MainWindow : Window
     private bool _scrollLoopActive;
     private bool _contextMenuOpen;
     private bool _isShowing;
+    private bool _openedInSearchMode;
+    private bool _recentExpanded;
+    private List<SearchItem> _cachedPinned = new();
+    private List<SearchItem> _cachedRecent = new();
+    private List<SearchItem> _cachedTopApps = new();
     private DateTime _lastShownUtc = DateTime.MinValue;
     private CancellationTokenSource? _previewCts;
 
@@ -156,16 +161,13 @@ public partial class MainWindow : Window
         {
             _apps.RefreshApps();
             var pinned = _apps.GetPinnedApps(_settings);
-            var recent = _apps.GetRecentFiles(6);
+            var recent = BuildRecentList(24);
             var mostUsed = _apps.GetMostUsedApps(_settings);
             var all = _apps.AllApps.ToList();
 
             foreach (var p in pinned)
                 if (!string.IsNullOrEmpty(p.FullPath) && !p.FullPath.EndsWith(":"))
                     p.Icon = _apps.GetIcon(p.FullPath, false, true);
-
-            foreach (var r in recent)
-                r.Icon = _apps.GetIcon(r.FullPath, false, true);
 
             foreach (var m in mostUsed.Take(48))
                 if (!string.IsNullOrEmpty(m.FullPath) && !m.FullPath.EndsWith(":"))
@@ -177,18 +179,72 @@ public partial class MainWindow : Window
 
             Dispatcher.BeginInvoke(() =>
             {
+                _cachedPinned = pinned;
+                _cachedRecent = recent;
+                _cachedTopApps = mostUsed.Take(10).ToList();
                 PinnedGrid.ItemsSource = pinned;
-                RecentGrid.ItemsSource = recent;
+                RecentGrid.ItemsSource = _recentExpanded ? recent : recent.Take(6).ToList();
                 HomeAllGrid.ItemsSource = mostUsed.Take(48).ToList();
                 AllAppsList.ItemsSource = all;
             });
         });
     }
 
+    private List<SearchItem> BuildRecentList(int maxTotal)
+    {
+        var addedApps = _apps.GetRecentlyAddedApps(_settings, 3);
+        var recentFiles = _apps.GetRecentFiles(Math.Max(6, maxTotal - addedApps.Count));
+        var combined = new List<SearchItem>(addedApps.Count + recentFiles.Count);
+        combined.AddRange(addedApps);
+        combined.AddRange(recentFiles);
+        foreach (var r in combined)
+            if (!string.IsNullOrEmpty(r.FullPath))
+                r.Icon = _apps.GetIcon(r.FullPath, false, true);
+        return combined;
+    }
+
+    private void RefreshRecentLiveAsync()
+    {
+        Task.Run(() =>
+        {
+            var recent = BuildRecentList(24);
+            Dispatcher.BeginInvoke(() =>
+            {
+                _cachedRecent = recent;
+                RecentGrid.ItemsSource = _recentExpanded ? recent : recent.Take(6).ToList();
+            });
+        });
+    }
+
+    private void RecentShowAllBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _recentExpanded = !_recentExpanded;
+        RecentGrid.ItemsSource = _recentExpanded ? _cachedRecent : _cachedRecent.Take(6).ToList();
+        RecentShowAllText.Text = _recentExpanded ? "Show less" : "Show all";
+        RecentShowAllChevron.Text = _recentExpanded ? "\uE70E" : "\uE76C";
+    }
+
     public void ToggleMenu(bool focusSearch, int screenX = int.MinValue, int screenY = int.MinValue)
     {
         if (IsVisible)
         {
+            // Switching between Start <-> Search while already open switches views natively instead of closing!
+            if (focusSearch && !_openedInSearchMode && string.IsNullOrEmpty(SearchBox.Text))
+            {
+                _openedInSearchMode = true;
+                PopulateSearchHome();
+                ForceForegroundAndFocusSearch();
+                return;
+            }
+            if (!focusSearch && _openedInSearchMode && string.IsNullOrEmpty(SearchBox.Text))
+            {
+                _openedInSearchMode = false;
+                _results.Clear();
+                SwitchToView(HomeView);
+                ForceForegroundAndFocusSearch();
+                return;
+            }
+
             DebugLogger.Log($"ToggleMenu -> already visible, hiding");
             HideMenu("Toggle");
             return;
@@ -236,8 +292,11 @@ public partial class MainWindow : Window
         {
             DebugLogger.Log($"ShowMenu(focusSearch={focusSearch}, xy={screenX},{screenY}) BEFORE | {DebugLogger.DescribeForeground()}");
             _lastShownUtc = DateTime.UtcNow;
+            _openedInSearchMode = focusSearch;
             PositionCenteredAboveTaskbar(screenX, screenY);
-            if (!focusSearch && string.IsNullOrEmpty(SearchBox.Text))
+            if (focusSearch && string.IsNullOrEmpty(SearchBox.Text))
+                PopulateSearchHome();
+            else if (!focusSearch && string.IsNullOrEmpty(SearchBox.Text))
                 SwitchToView(HomeView);
 
             // If a fullscreen/borderless game is foreground, tell Explorer via ITaskbarList2
@@ -252,6 +311,7 @@ public partial class MainWindow : Window
             PlayOpenAnimation();
             ForceForegroundAndFocusSearch();
             RaiseTaskbarsAndMenuTogether();
+            RefreshRecentLiveAsync();
             DebugLogger.Log($"ShowMenu AFTER | IsVisible={IsVisible} IsActive={IsActive} Topmost={Topmost} | {DebugLogger.DescribeForeground()}");
         }
         finally
@@ -363,6 +423,11 @@ public partial class MainWindow : Window
         PowerPopup.IsOpen = false;
         MorePopup.IsOpen = false;
         _contextMenuOpen = false;
+        _openedInSearchMode = false;
+        _recentExpanded = false;
+        RecentShowAllText.Text = "Show all";
+        RecentShowAllChevron.Text = "\uE76C";
+        RecentGrid.ItemsSource = _cachedRecent.Take(6).ToList();
         _lastHiddenUtc = DateTime.UtcNow;
 
         // Always reset scroll positions so it never persists across open/close
@@ -551,8 +616,15 @@ public partial class MainWindow : Window
         if (!hasText)
         {
             _searchDebounce.Stop();
-            _results.Clear();
-            SwitchToView(HomeView);
+            if (_openedInSearchMode)
+            {
+                PopulateSearchHome();
+            }
+            else
+            {
+                _results.Clear();
+                SwitchToView(HomeView);
+            }
             return;
         }
 
@@ -748,13 +820,50 @@ public partial class MainWindow : Window
         }
     }
 
+    private void PopulateSearchHome()
+    {
+        _searchCts?.Cancel();
+        _bestMatch = null;
+        BestMatchSection.Visibility = Visibility.Collapsed;
+        EverythingMissingBanner.Visibility = _everything.IsEverythingRunning() ? Visibility.Collapsed : Visibility.Visible;
+
+        _results.Clear();
+        if (_activeFilter is "All" or "Apps")
+        {
+            foreach (var a in _cachedTopApps.Take(8))
+                _results.Add(a);
+        }
+        if (_activeFilter is "All" or "Files" or "Folders")
+        {
+            foreach (var r in _cachedRecent)
+            {
+                if (_activeFilter == "Files" && r.Category != SearchCategory.File) continue;
+                if (_activeFilter == "Folders" && r.Category != SearchCategory.Folder) continue;
+                _results.Add(r);
+            }
+        }
+        if (_activeFilter == "Settings")
+        {
+            foreach (var s in _winSettings.Search("settings", 10))
+                _results.Add(s);
+        }
+
+        ResultCountText.Text = "";
+        ResultsList.SelectedIndex = -1;
+        UpdatePreview(_results.FirstOrDefault());
+        SwitchToView(SearchView);
+    }
+
     private void FilterBtn_Click(object sender, RoutedEventArgs e)
     {
         if (sender is System.Windows.Controls.Button btn && btn.Tag is string mode)
         {
             _activeFilter = mode;
             UpdateFilterPillStyles();
-            RunSearch();
+            if (string.IsNullOrWhiteSpace(SearchBox.Text) && _openedInSearchMode)
+                PopulateSearchHome();
+            else
+                RunSearch();
         }
     }
 
@@ -1059,20 +1168,61 @@ public partial class MainWindow : Window
 
         if (item.IsApp)
         {
-            bool isPinned = _settings.PinnedAppNames.Contains(item.Name, StringComparer.OrdinalIgnoreCase);
+            var currentPins = _settings.PinnedAppNames.Count > 0
+                ? _settings.PinnedAppNames
+                : _cachedPinned.Select(p => p.Name).ToList();
+            int pinIdx = currentPins.FindIndex(n => n.Equals(item.Name, StringComparison.OrdinalIgnoreCase));
+            bool isPinned = pinIdx >= 0;
+
+            if (isPinned)
+            {
+                if (pinIdx > 0)
+                {
+                    cm.Items.Add(MakeMenuItem("Move to front", "\uE74A", () => MovePinnedApp(item.Name, 0)));
+                    cm.Items.Add(MakeMenuItem("Move left", "\uE72B", () => MovePinnedApp(item.Name, pinIdx - 1)));
+                }
+                if (pinIdx < currentPins.Count - 1)
+                {
+                    cm.Items.Add(MakeMenuItem("Move right", "\uE72A", () => MovePinnedApp(item.Name, pinIdx + 1)));
+                }
+            }
+
             cm.Items.Add(MakeMenuItem(isPinned ? "Unpin from Start" : "Pin to Start", "\uE718", () =>
             {
+                if (_settings.PinnedAppNames.Count == 0)
+                    _settings.PinnedAppNames = _cachedPinned.Select(p => p.Name).ToList();
                 if (isPinned)
                     _settings.PinnedAppNames.RemoveAll(n => n.Equals(item.Name, StringComparison.OrdinalIgnoreCase));
-                else
-                {
-                    if (_settings.PinnedAppNames.Count == 0)
-                        _settings.PinnedAppNames = _apps.GetPinnedApps(_settings).Select(p => p.Name).ToList();
-                    if (!_settings.PinnedAppNames.Contains(item.Name, StringComparer.OrdinalIgnoreCase))
-                        _settings.PinnedAppNames.Add(item.Name);
-                }
+                else if (!_settings.PinnedAppNames.Contains(item.Name, StringComparer.OrdinalIgnoreCase))
+                    _settings.PinnedAppNames.Add(item.Name);
                 _settings.Save();
                 RefreshAppsAndRecent();
+            }));
+
+            cm.Items.Add(MakeMenuItem("Uninstall", "\uE74D", () =>
+            {
+                Process.Start(new ProcessStartInfo("ms-settings:appsfeatures") { UseShellExecute = true });
+                HideMenu();
+            }));
+        }
+
+        if (item.IsRecentEntry)
+        {
+            cm.Items.Add(MakeMenuItem("Remove from list", "\uE711", () =>
+            {
+                if (item.RelativeTimeOverride == "Recently added")
+                {
+                    if (!_settings.HiddenRecentApps.Contains(item.Name, StringComparer.OrdinalIgnoreCase))
+                    {
+                        _settings.HiddenRecentApps.Add(item.Name);
+                        _settings.Save();
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(item.FullPath) && File.Exists(item.FullPath))
+                {
+                    try { File.Delete(item.FullPath); } catch { }
+                }
+                RefreshRecentLiveAsync();
             }));
         }
 
@@ -1097,6 +1247,20 @@ public partial class MainWindow : Window
         _contextMenuOpen = true;
         cm.PlacementTarget = target;
         cm.IsOpen = true;
+    }
+
+    private void MovePinnedApp(string appName, int newIndex)
+    {
+        if (_settings.PinnedAppNames.Count == 0)
+            _settings.PinnedAppNames = _cachedPinned.Select(p => p.Name).ToList();
+        int idx = _settings.PinnedAppNames.FindIndex(n => n.Equals(appName, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0) return;
+        string item = _settings.PinnedAppNames[idx];
+        _settings.PinnedAppNames.RemoveAt(idx);
+        newIndex = Math.Clamp(newIndex, 0, _settings.PinnedAppNames.Count);
+        _settings.PinnedAppNames.Insert(newIndex, item);
+        _settings.Save();
+        RefreshAppsAndRecent();
     }
 
     private MenuItem MakeMenuItem(string header, string glyph, Action onClick)

@@ -26,6 +26,7 @@ public class AppSettings
         @"AppData\Local\Packages"
     };
     public List<string> PinnedAppNames { get; set; } = new();
+    public List<string> HiddenRecentApps { get; set; } = new();
 
     private static readonly string ConfigDir =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AnotherEverythingStart");

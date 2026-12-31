@@ -146,6 +146,12 @@
                     <!-- Recent Header -->
                     <Grid Margin="10,2,10,8">
                         <TextBlock Text="Recent" FontSize="13.5" FontWeight="SemiBold" Foreground="#F2FFFFFF" VerticalAlignment="Center"/>
+                        <Button x:Name="RecentShowAllBtn" HorizontalAlignment="Right" Style="{StaticResource Win11IconButton}" Padding="8,4" Click="RecentShowAllBtn_Click">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock x:Name="RecentShowAllText" Text="Show all" FontSize="12" Foreground="#D8FFFFFF" Margin="0,0,5,0"/>
+                                <TextBlock x:Name="RecentShowAllChevron" Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="10" Foreground="#D8FFFFFF" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
                     </Grid>
 
                     <!-- Recent Compact 3-Column Grid (NO stretched empty space!) -->
