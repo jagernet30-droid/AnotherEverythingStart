@@ -60,10 +60,29 @@ public partial class MainWindow : Window
     private static extern bool SHObjectProperties(IntPtr hwnd, uint shopObjectType, string pszObjectName, string? pszPropertyPage);
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr hWnd, out WINRECT lpRect);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr FindWindowEx(IntPtr parentHandle, IntPtr childAfter, string? lclassName, string? windowTitle);
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+    [ComImport, Guid("602D4995-B13A-429b-A66E-1935E44F4317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ITaskbarList2
+    {
+        [PreserveSig] int HrInit();
+        [PreserveSig] int AddTab(IntPtr hwnd);
+        [PreserveSig] int DeleteTab(IntPtr hwnd);
+        [PreserveSig] int ActivateTab(IntPtr hwnd);
+        [PreserveSig] int SetActiveAlt(IntPtr hwnd);
+        [PreserveSig] int MarkFullscreenWindow(IntPtr hwnd, [MarshalAs(UnmanagedType.Bool)] bool fFullscreen);
+    }
+
+    [ComImport, Guid("56FDF344-FD6D-11d0-958A-006097C9A090")]
+    private class TaskbarListCom { }
+
+    private ITaskbarList2? _taskbarList2;
+    private IntPtr _unmarkedFullscreenHwnd = IntPtr.Zero;
 
     private static readonly IntPtr HWND_TOPMOST = new(-1);
     private const uint SWP_NOSIZE = 0x0001;
@@ -79,6 +98,7 @@ public partial class MainWindow : Window
     private double _lastScrollTimeSec;
     private bool _scrollLoopActive;
     private bool _contextMenuOpen;
+    private bool _isShowing;
     private DateTime _lastShownUtc = DateTime.MinValue;
     private CancellationTokenSource? _previewCts;
 
@@ -169,13 +189,18 @@ public partial class MainWindow : Window
     {
         if (IsVisible)
         {
-            HideMenu();
+            DebugLogger.Log($"ToggleMenu -> already visible, hiding");
+            HideMenu("Toggle");
             return;
         }
 
         // Prevent double-toggle right after click-away deactivation
-        if ((DateTime.UtcNow - _lastHiddenUtc).TotalMilliseconds < 150)
+        double msSinceHide = (DateTime.UtcNow - _lastHiddenUtc).TotalMilliseconds;
+        if (msSinceHide < 150)
+        {
+            DebugLogger.Log($"ToggleMenu -> BLOCKED by cooldown ({msSinceHide:F0}ms since hide)");
             return;
+        }
 
         ShowMenu(focusSearch, screenX, screenY);
     }
@@ -186,52 +211,103 @@ public partial class MainWindow : Window
             return;
 
         // Ignore the opening click itself
-        if ((DateTime.UtcNow - _lastShownUtc).TotalMilliseconds < 180)
+        double msSinceShow = (DateTime.UtcNow - _lastShownUtc).TotalMilliseconds;
+        if (msSinceShow < 180)
+        {
+            DebugLogger.Log($"GlobalMouseDown ({screenX},{screenY}) -> ignored ({msSinceShow:F0}ms since show)");
             return;
+        }
 
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out var r))
         {
             if (screenX < r.Left || screenX > r.Right || screenY < r.Top || screenY > r.Bottom)
-                HideMenu();
+            {
+                DebugLogger.Log($"GlobalMouseDown ({screenX},{screenY}) outside [{r.Left},{r.Top},{r.Right},{r.Bottom}] -> HideMenu");
+                HideMenu("ClickOutside");
+            }
         }
     }
 
     public void ShowMenu(bool focusSearch, int screenX = int.MinValue, int screenY = int.MinValue)
     {
-        _lastShownUtc = DateTime.UtcNow;
-        PositionCenteredAboveTaskbar(screenX, screenY);
-        if (!focusSearch && string.IsNullOrEmpty(SearchBox.Text))
-            SwitchToView(HomeView);
+        _isShowing = true;
+        try
+        {
+            DebugLogger.Log($"ShowMenu(focusSearch={focusSearch}, xy={screenX},{screenY}) BEFORE | {DebugLogger.DescribeForeground()}");
+            _lastShownUtc = DateTime.UtcNow;
+            PositionCenteredAboveTaskbar(screenX, screenY);
+            if (!focusSearch && string.IsNullOrEmpty(SearchBox.Text))
+                SwitchToView(HomeView);
 
-        // Reveal the Windows taskbar above fullscreen/borderless games (just like native Win key!)
-        BringTaskbarsToFront();
+            // If a fullscreen/borderless game is foreground, tell Explorer via ITaskbarList2
+            // to un-hide the taskbar so BOTH taskbar and Start Menu appear together!
+            RevealTaskbarOverFullscreenGame();
 
-        Show();
-        if (System.Windows.Application.Current is App appShow) appShow.Hooks.IsMenuVisible = true;
-        // Re-assert HWND_TOPMOST so our menu is ALWAYS above fullscreen games AND the taskbar
-        var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd != IntPtr.Zero)
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-        // Re-apply DWM Acrylic AFTER Show() so Windows 11 never drops blur after Hide()/Show()
-        ApplyVisualTheme();
-        PlayOpenAnimation();
-        ForceForegroundAndFocusSearch();
+            // Position and show menu first, then raise Taskbar + Menu together in one clean frame
+            Show();
+            if (System.Windows.Application.Current is App appShow) appShow.Hooks.IsMenuVisible = true;
+            // Re-apply DWM Acrylic AFTER Show() so Windows 11 never drops blur after Hide()/Show()
+            ApplyVisualTheme();
+            PlayOpenAnimation();
+            ForceForegroundAndFocusSearch();
+            RaiseTaskbarsAndMenuTogether();
+            DebugLogger.Log($"ShowMenu AFTER | IsVisible={IsVisible} IsActive={IsActive} Topmost={Topmost} | {DebugLogger.DescribeForeground()}");
+        }
+        finally
+        {
+            _isShowing = false;
+        }
     }
 
-    private static void BringTaskbarsToFront()
+    private void EnsureTaskbarList2()
+    {
+        if (_taskbarList2 != null) return;
+        try
+        {
+            var tb = (ITaskbarList2)new TaskbarListCom();
+            tb.HrInit();
+            _taskbarList2 = tb;
+        }
+        catch (Exception ex) { DebugLogger.Log($"ITaskbarList2 init EX: {ex.Message}"); }
+    }
+
+    private void RevealTaskbarOverFullscreenGame()
     {
         try
         {
-            foreach (var cls in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" })
-            {
-                IntPtr tb = IntPtr.Zero;
-                while ((tb = FindWindowEx(IntPtr.Zero, tb, cls, null)) != IntPtr.Zero)
-                {
-                    SetWindowPos(tb, HWND_TOPMOST, 0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                }
-            }
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return;
+            IntPtr root = GetAncestor(fg, 2); // GA_ROOT
+            if (root != IntPtr.Zero) fg = root;
+
+            var sb = new System.Text.StringBuilder(64);
+            GetClassName(fg, sb, sb.Capacity);
+            string cls = sb.ToString();
+            if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd")
+                return;
+
+            if (!GetWindowRect(fg, out var r)) return;
+            var b = Forms.Screen.FromHandle(fg).Bounds;
+            bool isFs = r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
+            if (!isFs) return;
+
+            EnsureTaskbarList2();
+            int hr = _taskbarList2?.MarkFullscreenWindow(fg, false) ?? -1;
+            _unmarkedFullscreenHwnd = fg;
+            DebugLogger.Log($"RevealTaskbarOverFullscreenGame: hwnd=0x{fg.ToInt64():X} [{cls}] hr=0x{hr:X}");
+        }
+        catch (Exception ex) { DebugLogger.Log($"RevealTaskbarOverFullscreenGame EX: {ex.Message}"); }
+    }
+
+    private void RaiseTaskbarsAndMenuTogether()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         catch { }
     }
@@ -245,39 +321,45 @@ public partial class MainWindow : Window
             uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
             uint myThread = GetCurrentThreadId();
 
+            bool setFgOk;
             if (fgThread != 0 && fgThread != myThread)
             {
                 AttachThreadInput(fgThread, myThread, true);
-                SetForegroundWindow(hwnd);
+                setFgOk = SetForegroundWindow(hwnd);
                 AttachThreadInput(fgThread, myThread, false);
             }
             else
             {
-                SetForegroundWindow(hwnd);
+                setFgOk = SetForegroundWindow(hwnd);
             }
+            DebugLogger.Log($"ForceForeground: setFgOk={setFgOk} fgThread={fgThread} myThread={myThread}");
         }
-        catch { }
+        catch (Exception ex) { DebugLogger.Log($"ForceForeground EX: {ex.Message}"); }
 
         Activate();
         Focus();
         SearchBox.Focus();
         Keyboard.Focus(SearchBox);
 
-        // Re-assert focus at Input priority so immediate typing always lands in SearchBox
+        // Re-assert focus + taskbar/menu Z-order at Input priority so immediate typing always lands
+        // and Explorer cannot push the taskbar back behind a fullscreen game after focus handoff
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
             if (IsVisible)
             {
                 Activate();
+                RaiseTaskbarsAndMenuTogether();
                 SearchBox.Focus();
                 Keyboard.Focus(SearchBox);
             }
         });
     }
 
-    public void HideMenu()
+    public void HideMenu(string reason = "General")
     {
         if (!IsVisible) return;
+        double openMs = (DateTime.UtcNow - _lastShownUtc).TotalMilliseconds;
+        DebugLogger.Log($"HideMenu(reason={reason}) after {openMs:F0}ms | {DebugLogger.DescribeForeground()}");
         PowerPopup.IsOpen = false;
         MorePopup.IsOpen = false;
         _contextMenuOpen = false;
@@ -290,6 +372,21 @@ public partial class MainWindow : Window
 
         Hide();
         if (System.Windows.Application.Current is App appHide) appHide.Hooks.IsMenuVisible = false;
+
+        // Always restore the game's fullscreen flag on close so Explorer immediately tucks the taskbar
+        // back behind the game whenever the game is focused (now or when Alt-Tabbing back later!)
+        if (_unmarkedFullscreenHwnd != IntPtr.Zero)
+        {
+            IntPtr gameHwnd = _unmarkedFullscreenHwnd;
+            _unmarkedFullscreenHwnd = IntPtr.Zero;
+            try
+            {
+                int hr = _taskbarList2?.MarkFullscreenWindow(gameHwnd, true) ?? -1;
+                DebugLogger.Log($"RestoreFullscreenGame: hwnd=0x{gameHwnd.ToInt64():X} hr=0x{hr:X}");
+            }
+            catch { }
+        }
+
         SearchBox.Text = "";
         _activeFilter = "All";
         UpdateFilterPillStyles();
@@ -357,13 +454,19 @@ public partial class MainWindow : Window
 
     private void Window_Deactivated(object sender, EventArgs e)
     {
+        double msSinceShow = (DateTime.UtcNow - _lastShownUtc).TotalMilliseconds;
+        DebugLogger.Log($"Window_Deactivated after {msSinceShow:F0}ms (isShowing={_isShowing}) | {DebugLogger.DescribeForeground()}");
+
+        // Never auto-hide while ShowMenu() is still handing off focus or during the initial 150ms handshake
+        if (_isShowing || msSinceShow < 150) return;
+
         // Keep open on Win+Shift+S; _keepOpen removed in public build
         if (PowerPopup.IsOpen || MorePopup.IsOpen || _contextMenuOpen) return;
 
         // Keep open when user presses Win+Shift+S (Snipping Tool / ScreenClippingHost)
         if (IsForegroundScreenshotTool()) return;
 
-        HideMenu();
+        HideMenu("Deactivated");
     }
 
     private static bool IsForegroundScreenshotTool()

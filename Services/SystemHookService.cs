@@ -243,6 +243,7 @@ public class SystemHookService : IDisposable
             // If user presses Alt+Tab while our menu is visible, hide it immediately so it never fights the switcher
             if (IsMenuVisible && isDown && kb.vkCode == VK_TAB && (GetAsyncKeyState(VK_MENU) & 0x8000) != 0)
             {
+                DebugLogger.Log($"HOOK Alt+Tab while visible -> dismiss | {DebugLogger.DescribeForeground()}");
                 OnDismissRequested?.Invoke();
                 return CallNextHookEx(_kbHook, nCode, wParam, lParam);
             }
@@ -278,9 +279,14 @@ public class SystemHookService : IDisposable
                         // Inject unassigned dummy key 0xE8 before letting the REAL Win UP pass through!
                         // That suppresses the native Start menu while guaranteeing Windows ALWAYS receives
                         // Win UP so the Win key can NEVER get stuck down!
+                        DebugLogger.Log($"HOOK WinSolo UP -> toggle | visible={IsMenuVisible} | {DebugLogger.DescribeForeground()}");
                         keybd_event(0xE8, 0, 0, UIntPtr.Zero);
                         keybd_event(0xE8, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
                         OnToggleRequested?.Invoke(false, int.MinValue, int.MinValue);
+                    }
+                    else
+                    {
+                        DebugLogger.Log($"HOOK Win UP ignored (wasSolo={wasSolo}, combo={_winComboUsed}, noMods={noOtherMods}) | {DebugLogger.DescribeForeground()}");
                     }
                 }
             }
@@ -292,6 +298,7 @@ public class SystemHookService : IDisposable
                                    (GetAsyncKeyState(VK_MENU) & 0x8000) == 0;
                 if (kb.vkCode == VK_S && noOtherMods && _settings.InterceptWinS)
                 {
+                    DebugLogger.Log($"HOOK Win+S DOWN -> toggle | visible={IsMenuVisible} | {DebugLogger.DescribeForeground()}");
                     _swallowedSUp = true;
                     keybd_event(0xE8, 0, 0, UIntPtr.Zero);
                     keybd_event(0xE8, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
@@ -319,6 +326,7 @@ public class SystemHookService : IDisposable
 
                     if ((hitStart || hitSearch) && IsPointOnTaskbar(ms.pt))
                     {
+                        DebugLogger.Log($"HOOK Mouse {(hitSearch ? "SearchBtn" : "StartBtn")} ({ms.pt.X},{ms.pt.Y}) -> toggle | visible={IsMenuVisible}");
                         OnToggleRequested?.Invoke(hitSearch, ms.pt.X, ms.pt.Y);
                         return (IntPtr)1;
                     }

@@ -44,6 +44,7 @@ public partial class App : System.Windows.Application
         }
 
         _settings = AppSettings.Load();
+        DebugLogger.Init(e.Args.Any(a => a.Equals("--debug", StringComparison.OrdinalIgnoreCase)));
 
         // Install hooks FIRST so Win, Win+S, and taskbar Start/Search are hijacked immediately on launch!
         _hooks = new SystemHookService(_settings);
@@ -61,7 +62,7 @@ public partial class App : System.Windows.Application
         };
         _hooks.OnDismissRequested += () =>
         {
-            Dispatcher.BeginInvoke(() => _mainWindow.HideMenu());
+            Dispatcher.BeginInvoke(() => _mainWindow.HideMenu("AltTab"));
         };
 
         // Start Everything silently in background if installed but not running yet
