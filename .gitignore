@@ -1,0 +1,14 @@
+# .NET build & publish outputs
+bin/
+obj/
+publish/
+release/
+
+# Remotion trailer build & dependencies
+trailer/node_modules/
+trailer/out/
+
+# Visual Studio / IDE
+.vs/
+*.user
+*.suo

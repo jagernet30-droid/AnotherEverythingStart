@@ -1,0 +1,1048 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using Win11SearchMenu.Models;
+using Win11SearchMenu.Services;
+using Forms = System.Windows.Forms;
+
+namespace Win11SearchMenu;
+
+public partial class MainWindow : Window
+{
+    private readonly AppSettings _settings;
+    private readonly EverythingService _everything = new();
+    private readonly WindowsSettingsService _winSettings = new();
+    private readonly AppsAndRecentService _apps = new();
+
+    private readonly ObservableCollection<SearchItem> _results = new();
+    private readonly DispatcherTimer _searchDebounce;
+    private string _activeFilter = "All";
+    private DateTime _lastHiddenUtc = DateTime.MinValue;
+    private CancellationTokenSource? _searchCts;
+    private SearchItem? _bestMatch;
+
+    private static readonly HashSet<string> ImageExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".ico", ".webp"
+    };
+
+    private static readonly HashSet<string> ScreenshotProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ScreenClippingHost", "SnippingTool", "ScreenSketch", "ShareX", "Greenshot", "Lightshot"
+    };
+
+    [DllImport("user32.dll")]
+    private static extern bool LockWorkStation();
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool SHObjectProperties(IntPtr hwnd, uint shopObjectType, string pszObjectName, string? pszPropertyPage);
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out WINRECT lpRect);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WINRECT { public int Left, Top, Right, Bottom; }
+
+    private readonly Dictionary<ScrollViewer, double> _scrollTargets = new();
+    private readonly Stopwatch _scrollWatch = new();
+    private double _lastScrollTimeSec;
+    private bool _scrollLoopActive;
+    private bool _contextMenuOpen;
+    private DateTime _lastShownUtc = DateTime.MinValue;
+    private CancellationTokenSource? _previewCts;
+
+    public MainWindow(AppSettings settings)
+    {
+        InitializeComponent();
+        _settings = settings;
+
+        Width = _settings.MenuWidth;
+        Height = _settings.MenuHeight;
+        ResultsList.ItemsSource = _results;
+        UserNameText.Text = AppsAndRecentService.GetUserDisplayName();
+
+        _searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(55) };
+        _searchDebounce.Tick += (_, _) =>
+        {
+            _searchDebounce.Stop();
+            RunSearch();
+        };
+
+        SourceInitialized += (_, _) =>
+        {
+            BackdropHelper.HideFromAltTab(this);
+            ApplyVisualTheme();
+        };
+        RefreshAppsAndRecent();
+        UpdateFilterPillStyles();
+        ApplyPreviewVisibility();
+        ApplyGroupingMode();
+    }
+
+    private void ApplyVisualTheme()
+    {
+        var (brush, isLight) = BackdropHelper.ApplyWin11Acrylic(this, _settings.UseWindowsAccentColor, _settings.AcrylicOpacity);
+        RootBorder.Background = brush;
+        Foreground = isLight
+            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x1A, 0x1A, 0x1A))
+            : System.Windows.Media.Brushes.White;
+        SearchBox.Foreground = Foreground;
+        SearchBox.CaretBrush = Foreground;
+    }
+
+    private void PlayOpenAnimation()
+    {
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var slideAnim = new DoubleAnimation(22, 0, TimeSpan.FromMilliseconds(165)) { EasingFunction = ease };
+        var fadeAnim = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(135)) { EasingFunction = ease };
+        RootSlideTransform.BeginAnimation(TranslateTransform.YProperty, slideAnim);
+        RootBorder.BeginAnimation(OpacityProperty, fadeAnim);
+    }
+
+    public void RefreshAppsAndRecent()
+    {
+        Task.Run(() =>
+        {
+            _apps.RefreshApps();
+            var pinned = _apps.GetPinnedApps(_settings);
+            var recent = _apps.GetRecentFiles(6);
+            var mostUsed = _apps.GetMostUsedApps(_settings);
+            var all = _apps.AllApps.ToList();
+
+            foreach (var p in pinned)
+                if (!string.IsNullOrEmpty(p.FullPath) && !p.FullPath.EndsWith(":"))
+                    p.Icon = _apps.GetIcon(p.FullPath, false, true);
+
+            foreach (var r in recent)
+                r.Icon = _apps.GetIcon(r.FullPath, false, true);
+
+            foreach (var m in mostUsed.Take(48))
+                if (!string.IsNullOrEmpty(m.FullPath) && !m.FullPath.EndsWith(":"))
+                    m.Icon = _apps.GetIcon(m.FullPath, false, true);
+
+            foreach (var a in all)
+                if (!string.IsNullOrEmpty(a.FullPath) && !a.FullPath.EndsWith(":"))
+                    a.Icon = _apps.GetIcon(a.FullPath, false, false);
+
+            Dispatcher.BeginInvoke(() =>
+            {
+                PinnedGrid.ItemsSource = pinned;
+                RecentGrid.ItemsSource = recent;
+                HomeAllGrid.ItemsSource = mostUsed.Take(48).ToList();
+                AllAppsList.ItemsSource = all;
+            });
+        });
+    }
+
+    public void ToggleMenu(bool focusSearch, int screenX = int.MinValue, int screenY = int.MinValue)
+    {
+        if (IsVisible)
+        {
+            HideMenu();
+            return;
+        }
+
+        // Prevent double-toggle right after click-away deactivation
+        if ((DateTime.UtcNow - _lastHiddenUtc).TotalMilliseconds < 150)
+            return;
+
+        ShowMenu(focusSearch, screenX, screenY);
+    }
+
+    public void HandleGlobalMouseDown(int screenX, int screenY)
+    {
+        if (!IsVisible || PowerPopup.IsOpen || MorePopup.IsOpen || _contextMenuOpen)
+            return;
+
+        // Ignore the opening click itself
+        if ((DateTime.UtcNow - _lastShownUtc).TotalMilliseconds < 180)
+            return;
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out var r))
+        {
+            if (screenX < r.Left || screenX > r.Right || screenY < r.Top || screenY > r.Bottom)
+                HideMenu();
+        }
+    }
+
+    public void ShowMenu(bool focusSearch, int screenX = int.MinValue, int screenY = int.MinValue)
+    {
+        _lastShownUtc = DateTime.UtcNow;
+        PositionCenteredAboveTaskbar(screenX, screenY);
+        if (!focusSearch && string.IsNullOrEmpty(SearchBox.Text))
+            SwitchToView(HomeView);
+
+        Show();
+        if (System.Windows.Application.Current is App appShow) appShow.Hooks.IsMenuVisible = true;
+        // Re-apply DWM Acrylic AFTER Show() so Windows 11 never drops blur after Hide()/Show()
+        ApplyVisualTheme();
+        PlayOpenAnimation();
+        ForceForegroundAndFocusSearch();
+    }
+
+    private void ForceForegroundAndFocusSearch()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            IntPtr fg = GetForegroundWindow();
+            uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
+            uint myThread = GetCurrentThreadId();
+
+            if (fgThread != 0 && fgThread != myThread)
+            {
+                AttachThreadInput(fgThread, myThread, true);
+                SetForegroundWindow(hwnd);
+                AttachThreadInput(fgThread, myThread, false);
+            }
+            else
+            {
+                SetForegroundWindow(hwnd);
+            }
+        }
+        catch { }
+
+        Activate();
+        Focus();
+        SearchBox.Focus();
+        Keyboard.Focus(SearchBox);
+
+        // Re-assert focus at Input priority so immediate typing always lands in SearchBox
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (IsVisible)
+            {
+                Activate();
+                SearchBox.Focus();
+                Keyboard.Focus(SearchBox);
+            }
+        });
+    }
+
+    public void HideMenu()
+    {
+        if (!IsVisible) return;
+        PowerPopup.IsOpen = false;
+        MorePopup.IsOpen = false;
+        _contextMenuOpen = false;
+        _lastHiddenUtc = DateTime.UtcNow;
+
+        // Always reset scroll positions so it never persists across open/close
+        ResetAllScrollPositions();
+        HomeAllGrid.Visibility = Visibility.Collapsed;
+        HomeAllChevron.Text = "\uE70D";
+
+        Hide();
+        if (System.Windows.Application.Current is App appHide) appHide.Hooks.IsMenuVisible = false;
+        SearchBox.Text = "";
+        _activeFilter = "All";
+        UpdateFilterPillStyles();
+        SwitchToView(HomeView);
+    }
+
+    private void ResetAllScrollPositions()
+    {
+        _scrollTargets.Clear();
+        if (_scrollLoopActive)
+        {
+            _scrollLoopActive = false;
+            _scrollWatch.Stop();
+            CompositionTarget.Rendering -= OnSmoothScrollFrame;
+        }
+        HomeView.ScrollToTop();
+        var resScroll = FindVisualChild<ScrollViewer>(ResultsList);
+        resScroll?.ScrollToTop();
+    }
+
+    private void HomeAllToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        bool expand = HomeAllGrid.Visibility != Visibility.Visible;
+        HomeAllGrid.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+        HomeAllChevron.Text = expand ? "\uE70E" : "\uE70D";
+    }
+
+    public void OpenSettingsView()
+    {
+        if (!IsVisible) ShowMenu(false);
+        LoadSettingsIntoUi();
+        SwitchToView(SettingsView);
+    }
+
+    private void PositionCenteredAboveTaskbar(int screenX = int.MinValue, int screenY = int.MinValue)
+    {
+        Forms.Screen? screen = (screenX != int.MinValue && screenY != int.MinValue)
+            ? Forms.Screen.FromPoint(new System.Drawing.Point(screenX, screenY))
+            : Forms.Screen.FromPoint(Forms.Cursor.Position);
+        screen ??= Forms.Screen.PrimaryScreen;
+        if (screen == null) return;
+        var wa = screen.WorkingArea;
+
+        // Convert physical pixels to WPF DIPs
+        var source = PresentationSource.FromVisual(this);
+        double dpiX = source?.CompositionTarget?.TransformFromDevice.M11 ?? 1.0;
+        double dpiY = source?.CompositionTarget?.TransformFromDevice.M22 ?? 1.0;
+
+        double waLeft = wa.Left * dpiX;
+        double waTop = wa.Top * dpiY;
+        double waWidth = wa.Width * dpiX;
+        double waBottom = wa.Bottom * dpiY;
+
+        Left = waLeft + (waWidth - Width) / 2.0;
+        Top = Math.Max(waTop + 12, waBottom - Height - 12);
+    }
+
+    private void SwitchToView(UIElement target)
+    {
+        HomeView.Visibility = target == HomeView ? Visibility.Visible : Visibility.Collapsed;
+        AllAppsView.Visibility = target == AllAppsView ? Visibility.Visible : Visibility.Collapsed;
+        SearchView.Visibility = target == SearchView ? Visibility.Visible : Visibility.Collapsed;
+        SettingsView.Visibility = target == SettingsView ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void Window_Deactivated(object sender, EventArgs e)
+    {
+        // Keep open on Win+Shift+S; _keepOpen removed in public build
+        if (PowerPopup.IsOpen || MorePopup.IsOpen || _contextMenuOpen) return;
+
+        // Keep open when user presses Win+Shift+S (Snipping Tool / ScreenClippingHost)
+        if (IsForegroundScreenshotTool()) return;
+
+        HideMenu();
+    }
+
+    private static bool IsForegroundScreenshotTool()
+    {
+        try
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            GetWindowThreadProcessId(fg, out uint pid);
+            if (pid == 0) return false;
+            using var proc = Process.GetProcessById((int)pid);
+            return ScreenshotProcesses.Contains(proc.ProcessName);
+        }
+        catch { return false; }
+    }
+
+    private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            if (SettingsView.Visibility == Visibility.Visible || AllAppsView.Visibility == Visibility.Visible)
+                SwitchToView(HomeView);
+            else if (!string.IsNullOrEmpty(SearchBox.Text))
+                SearchBox.Text = "";
+            else
+                HideMenu();
+            e.Handled = true;
+            return;
+        }
+
+        if (SearchView.Visibility == Visibility.Visible && (_bestMatch != null || _results.Count > 0))
+        {
+            if (e.Key == Key.Down)
+            {
+                if (ResultsList.SelectedIndex < 0 && _results.Count > 0)
+                    ResultsList.SelectedIndex = 0;
+                else if (ResultsList.SelectedIndex < _results.Count - 1)
+                    ResultsList.SelectedIndex++;
+                if (ResultsList.SelectedItem != null) ResultsList.ScrollIntoView(ResultsList.SelectedItem);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Up)
+            {
+                if (ResultsList.SelectedIndex > 0)
+                {
+                    ResultsList.SelectedIndex--;
+                    ResultsList.ScrollIntoView(ResultsList.SelectedItem);
+                }
+                else
+                {
+                    ResultsList.SelectedIndex = -1;
+                    UpdatePreview(_bestMatch);
+                }
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Enter)
+            {
+                var sel = (ResultsList.SelectedItem as SearchItem) ?? _bestMatch;
+                if (sel != null)
+                {
+                    bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+                    if (ctrl && sel.IsFileOrFolder)
+                        AppsAndRecentService.OpenFileLocation(sel);
+                    else
+                    {
+                        AppsAndRecentService.RecordLaunch(sel, _settings);
+                        AppsAndRecentService.Launch(sel);
+                    }
+                    HideMenu();
+                }
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        bool hasText = !string.IsNullOrEmpty(SearchBox.Text);
+        SearchPlaceholder.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
+        ClearSearchBtn.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
+
+        if (!hasText)
+        {
+            _searchDebounce.Stop();
+            _results.Clear();
+            SwitchToView(HomeView);
+            return;
+        }
+
+        SwitchToView(SearchView);
+        _searchDebounce.Stop();
+        _searchDebounce.Start();
+    }
+
+    private void RunSearch()
+    {
+        string query = SearchBox.Text.Trim();
+        if (string.IsNullOrEmpty(query)) return;
+
+        EverythingMissingBanner.Visibility = _everything.IsEverythingRunning() ? Visibility.Collapsed : Visibility.Visible;
+
+        _searchCts?.Cancel();
+        _searchCts = new CancellationTokenSource();
+        var token = _searchCts.Token;
+        string filter = _activeFilter;
+
+        Task.Run(() =>
+        {
+            var combined = new List<SearchItem>();
+
+            if (filter is "All" or "Apps")
+                combined.AddRange(_apps.SearchApps(query, filter == "Apps" ? 25 : 4));
+
+            if (filter is "All" or "Settings")
+                combined.AddRange(_winSettings.Search(query, filter == "Settings" ? 25 : 4));
+
+            if (filter is "All" or "Files" or "Folders")
+                combined.AddRange(_everything.Search(query, _settings, filter));
+
+            if (token.IsCancellationRequested) return;
+
+            // Sort top tier: Apps/Settings/Exact File Matches by relevance, keeping Everything results cleanly below top hits
+            var ordered = combined
+                .OrderByDescending(i => i.Score)
+                .ToList();
+
+            // Load shell icons off the UI thread for snappy zero-stutter rendering
+            foreach (var item in ordered.Take(35))
+            {
+                if (token.IsCancellationRequested) return;
+                if (item.Icon == null && !string.IsNullOrEmpty(item.FullPath) && !item.FullPath.EndsWith(":"))
+                    item.Icon = _apps.GetIcon(item.FullPath, item.Category == SearchCategory.Folder, false);
+            }
+
+            if (token.IsCancellationRequested) return;
+
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (token.IsCancellationRequested) return;
+                _results.Clear();
+                if (ordered.Count > 0)
+                {
+                    UpdateBestMatchCard(ordered[0]);
+                    foreach (var item in ordered.Skip(1)) _results.Add(item);
+                    ResultsList.SelectedIndex = -1;
+                    UpdatePreview(ordered[0]);
+                }
+                else
+                {
+                    UpdateBestMatchCard(null);
+                    UpdatePreview(null);
+                }
+                ResultCountText.Text = $"{ordered.Count} results";
+            });
+        }, token);
+    }
+
+    private void ResultsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ResultsList.SelectedItem is SearchItem sel)
+        {
+            BestMatchCard.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
+            UpdatePreview(sel);
+        }
+        else if (_bestMatch != null)
+        {
+            BestMatchCard.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF));
+            UpdatePreview(_bestMatch);
+        }
+    }
+
+    private void ResultsList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        var dep = e.OriginalSource as DependencyObject;
+        while (dep != null && dep is not ListBoxItem)
+            dep = VisualTreeHelper.GetParent(dep);
+        if (dep is ListBoxItem lbi && lbi.DataContext is SearchItem sel)
+        {
+            AppsAndRecentService.RecordLaunch(sel, _settings);
+            AppsAndRecentService.Launch(sel);
+            HideMenu();
+            e.Handled = true;
+        }
+    }
+
+    private void ResultItem_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (sender is ListBoxItem lbi && lbi.DataContext is SearchItem item)
+            UpdatePreview(item);
+    }
+
+    private void ResultItem_RequestBringIntoView(object sender, RequestBringIntoViewEventArgs e)
+    {
+        // Prevent WPF ListBox from jumping scroll position by 1 item on mouse click
+        if (Mouse.LeftButton == MouseButtonState.Pressed)
+            e.Handled = true;
+    }
+
+    private void UpdatePreview(SearchItem? item)
+    {
+        if (item == null)
+        {
+            PreviewContent.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        PreviewContent.Visibility = Visibility.Visible;
+        PreviewName.Text = item.Name;
+
+        var metaParts = new List<string> { item.CategoryLabel };
+        if (!string.IsNullOrEmpty(item.FormattedSize)) metaParts.Add(item.FormattedSize);
+        if (!string.IsNullOrEmpty(item.FormattedDate)) metaParts.Add(item.FormattedDate);
+        PreviewMeta.Text = string.Join("  •  ", metaParts);
+
+        bool hasPath = !string.IsNullOrWhiteSpace(item.FullPath) && !item.FullPath.EndsWith(":");
+        PreviewPathLabel.Visibility = hasPath ? Visibility.Visible : Visibility.Collapsed;
+        PreviewPath.Visibility = hasPath ? Visibility.Visible : Visibility.Collapsed;
+        PreviewPath.Text = item.FullPath;
+
+        ActionOpenLocBtn.Visibility = item.IsFileOrFolder ? Visibility.Visible : Visibility.Collapsed;
+        ActionCopyPathBtn.Visibility = hasPath ? Visibility.Visible : Visibility.Collapsed;
+        ActionRunAdminBtn.Visibility = item.CanRunAsAdmin ? Visibility.Visible : Visibility.Collapsed;
+
+        // Thumbnail preview for images, otherwise crisp large shell icon or Fluent glyph
+        PreviewThumbnail.Visibility = Visibility.Collapsed;
+        PreviewIcon.Visibility = Visibility.Collapsed;
+        PreviewGlyph.Visibility = Visibility.Collapsed;
+
+        if (item.Category == SearchCategory.File && File.Exists(item.FullPath) &&
+            ImageExts.Contains(Path.GetExtension(item.FullPath)))
+        {
+            // Decode image thumbnail asynchronously off the UI thread so scrolling/hovering never lags!
+            _previewCts?.Cancel();
+            _previewCts = new CancellationTokenSource();
+            var token = _previewCts.Token;
+            string imgPath = item.FullPath;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(40, token);
+                    if (token.IsCancellationRequested) return;
+                    var bmp = new BitmapImage();
+                    bmp.BeginInit();
+                    bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    bmp.DecodePixelWidth = 180;
+                    bmp.UriSource = new Uri(imgPath);
+                    bmp.EndInit();
+                    bmp.Freeze();
+                    if (!token.IsCancellationRequested)
+                    {
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            if (!token.IsCancellationRequested)
+                            {
+                                PreviewThumbnail.Source = bmp;
+                                PreviewThumbnail.Visibility = Visibility.Visible;
+                                PreviewIcon.Visibility = Visibility.Collapsed;
+                            }
+                        });
+                    }
+                }
+                catch { }
+            }, token);
+            return;
+        }
+
+        var largeIcon = hasPath ? _apps.GetIcon(item.FullPath, item.Category == SearchCategory.Folder, true) : item.Icon;
+        if (largeIcon != null)
+        {
+            PreviewIcon.Source = largeIcon;
+            PreviewIcon.Visibility = Visibility.Visible;
+        }
+        else if (!string.IsNullOrEmpty(item.Glyph))
+        {
+            PreviewGlyph.Text = item.Glyph;
+            PreviewGlyph.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void FilterBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button btn && btn.Tag is string mode)
+        {
+            _activeFilter = mode;
+            UpdateFilterPillStyles();
+            RunSearch();
+        }
+    }
+
+    private void UpdateFilterPillStyles()
+    {
+        var accentBrush = new SolidColorBrush(BackdropHelper.Lighten(BackdropHelper.GetWindowsAccentColor(), 0.35));
+        var normalBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF));
+
+        foreach (var btn in new[] { FilterAll, FilterApps, FilterSettings, FilterFiles, FilterFolders })
+        {
+            bool active = (btn.Tag as string) == _activeFilter;
+            btn.Background = active ? accentBrush : normalBrush;
+        }
+    }
+
+    private void GroupToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.GroupSearchResults = !_settings.GroupSearchResults;
+        _settings.Save();
+        ApplyGroupingMode();
+    }
+
+    private void ApplyGroupingMode()
+    {
+        var view = CollectionViewSource.GetDefaultView(_results);
+        view.GroupDescriptions.Clear();
+        if (_settings.GroupSearchResults)
+            view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(SearchItem.GroupHeader)));
+
+        GroupToggleBtn.Content = _settings.GroupSearchResults ? "Grouped" : "Flat";
+        MoreResultsLabel.Visibility = _settings.GroupSearchResults ? Visibility.Collapsed : Visibility.Visible;
+        var accent = new SolidColorBrush(BackdropHelper.Lighten(BackdropHelper.GetWindowsAccentColor(), 0.35));
+        var normal = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF));
+        GroupToggleBtn.Background = _settings.GroupSearchResults ? accent : normal;
+    }
+
+    private void TogglePreviewBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.ShowPreviewPane = !_settings.ShowPreviewPane;
+        _settings.Save();
+        ApplyPreviewVisibility();
+    }
+
+    private void ApplyPreviewVisibility()
+    {
+        PreviewPane.Visibility = _settings.ShowPreviewPane ? Visibility.Visible : Visibility.Collapsed;
+        PreviewCol.Width = _settings.ShowPreviewPane ? new GridLength(_settings.PreviewWidth) : new GridLength(0);
+    }
+
+    private void ClearSearchBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Text = "";
+        SearchBox.Focus();
+    }
+
+    private void PinnedItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button btn && btn.Tag is SearchItem item)
+        {
+            AppsAndRecentService.RecordLaunch(item, _settings);
+            AppsAndRecentService.Launch(item);
+            HideMenu();
+        }
+    }
+
+    private void AllAppsBtn_Click(object sender, RoutedEventArgs e) => SwitchToView(AllAppsView);
+    private void BackToHomeBtn_Click(object sender, RoutedEventArgs e) => SwitchToView(HomeView);
+
+    private void AllAppsList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (AllAppsList.SelectedItem is SearchItem item)
+        {
+            AppsAndRecentService.Launch(item);
+            HideMenu();
+        }
+    }
+
+    private SearchItem? CurrentSelectedItem => (ResultsList.SelectedItem as SearchItem) ?? _bestMatch;
+
+    private void ActionOpen_Click(object sender, RoutedEventArgs e)
+    {
+        if (CurrentSelectedItem is SearchItem sel) { AppsAndRecentService.Launch(sel); HideMenu(); }
+    }
+
+    private void ActionOpenLocation_Click(object sender, RoutedEventArgs e)
+    {
+        if (CurrentSelectedItem is SearchItem sel) { AppsAndRecentService.OpenFileLocation(sel); HideMenu(); }
+    }
+
+    private void ActionCopyPath_Click(object sender, RoutedEventArgs e)
+    {
+        if (CurrentSelectedItem is SearchItem sel && !string.IsNullOrEmpty(sel.FullPath))
+            System.Windows.Clipboard.SetText(sel.FullPath);
+    }
+
+    private void ActionRunAdmin_Click(object sender, RoutedEventArgs e)
+    {
+        if (CurrentSelectedItem is SearchItem sel) { AppsAndRecentService.Launch(sel, true); HideMenu(); }
+    }
+
+    private void UpdateBestMatchCard(SearchItem? item)
+    {
+        _bestMatch = item;
+        if (item == null)
+        {
+            BestMatchSection.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        BestMatchSection.Visibility = Visibility.Visible;
+        BestMatchName.Text = item.Name;
+        BestMatchSub.Text = string.IsNullOrWhiteSpace(item.Subtitle) ? item.CategoryLabel : item.Subtitle;
+        BestMatchBadge.Text = item.CategoryLabel;
+
+        bool hasPath = !string.IsNullOrWhiteSpace(item.FullPath) && !item.FullPath.EndsWith(":");
+        var icon = hasPath ? _apps.GetIcon(item.FullPath, item.Category == SearchCategory.Folder, true) : item.Icon;
+        if (icon != null)
+        {
+            BestMatchIcon.Source = icon;
+            BestMatchIcon.Visibility = Visibility.Visible;
+            BestMatchGlyph.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            BestMatchIcon.Visibility = Visibility.Collapsed;
+            BestMatchGlyph.Text = string.IsNullOrEmpty(item.Glyph) ? "\uE721" : item.Glyph;
+            BestMatchGlyph.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void BestMatchCard_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_bestMatch == null) return;
+        AppsAndRecentService.RecordLaunch(_bestMatch, _settings);
+        AppsAndRecentService.Launch(_bestMatch);
+        HideMenu();
+    }
+
+    private void MoreMenuBtn_Click(object sender, RoutedEventArgs e) => MorePopup.IsOpen = !MorePopup.IsOpen;
+
+    private void OpenWindowsSettingsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        Process.Start(new ProcessStartInfo("ms-settings:") { UseShellExecute = true });
+        HideMenu();
+    }
+
+    private void RestoreWindowsStartBtn_Click(object sender, RoutedEventArgs e)
+    {
+        MorePopup.IsOpen = false;
+        if (System.Windows.Application.Current is App app)
+            app.SetPaused(true);
+        else
+            HideMenu();
+    }
+
+    private void InstallEverythingBtn_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("cmd.exe",
+                "/c winget install --id voidtools.Everything --exact --accept-package-agreements --accept-source-agreements && if exist \"%ProgramFiles%\\Everything\\Everything.exe\" start \"\" \"%ProgramFiles%\\Everything\\Everything.exe\" -startup")
+            {
+                UseShellExecute = true
+            });
+            HideMenu();
+        }
+        catch { }
+    }
+
+    private void FooterSettingsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        MorePopup.IsOpen = false;
+        if (SettingsView.Visibility == Visibility.Visible)
+            SwitchToView(HomeView);
+        else
+            OpenSettingsView();
+    }
+
+    // Frame-rate-independent smooth scroll (works identically on 60Hz, 144Hz, 240Hz — never snappy, never slow)
+    private void SmoothScroll_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        ScrollViewer? sv = sender as ScrollViewer ?? FindVisualChild<ScrollViewer>(sender as DependencyObject);
+        if (sv == null || sv.ScrollableHeight <= 0) return;
+
+        e.Handled = true;
+        double currentTarget = _scrollTargets.TryGetValue(sv, out double t) ? t : sv.VerticalOffset;
+        double newTarget = Math.Clamp(currentTarget - e.Delta * 0.65, 0, sv.ScrollableHeight);
+        _scrollTargets[sv] = newTarget;
+
+        if (!_scrollLoopActive)
+        {
+            _scrollLoopActive = true;
+            _scrollWatch.Restart();
+            _lastScrollTimeSec = 0;
+            CompositionTarget.Rendering += OnSmoothScrollFrame;
+        }
+    }
+
+    private void OnSmoothScrollFrame(object? sender, EventArgs e)
+    {
+        double now = _scrollWatch.Elapsed.TotalSeconds;
+        double dt = Math.Clamp(now - _lastScrollTimeSec, 0.001, 0.05);
+        _lastScrollTimeSec = now;
+
+        // Smooth ~150ms exponential decay independent of monitor refresh rate
+        double factor = 1.0 - Math.Exp(-14.0 * dt);
+
+        bool anyActive = false;
+        var keys = _scrollTargets.Keys.ToList();
+        foreach (var sv in keys)
+        {
+            double target = Math.Clamp(_scrollTargets[sv], 0, sv.ScrollableHeight);
+            double cur = sv.VerticalOffset;
+            double diff = target - cur;
+
+            if (Math.Abs(diff) < 0.5)
+            {
+                sv.ScrollToVerticalOffset(target);
+                _scrollTargets.Remove(sv);
+            }
+            else
+            {
+                sv.ScrollToVerticalOffset(cur + diff * factor);
+                anyActive = true;
+            }
+        }
+
+        if (!anyActive)
+        {
+            _scrollLoopActive = false;
+            _scrollWatch.Stop();
+            CompositionTarget.Rendering -= OnSmoothScrollFrame;
+        }
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject? obj) where T : DependencyObject
+    {
+        if (obj == null) return null;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(obj); i++)
+        {
+            var child = VisualTreeHelper.GetChild(obj, i);
+            if (child is T match) return match;
+            var nested = FindVisualChild<T>(child);
+            if (nested != null) return nested;
+        }
+        return null;
+    }
+
+    // Sleek dark Windows 11 Right-Click Context Menu
+    private void Item_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is SearchItem item)
+        {
+            ShowItemContextMenu(fe, item);
+            e.Handled = true;
+        }
+    }
+
+    private void ResultsList_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        var dep = e.OriginalSource as DependencyObject;
+        while (dep != null && dep is not ListBoxItem)
+            dep = VisualTreeHelper.GetParent(dep);
+        if (dep is ListBoxItem lbi && lbi.DataContext is SearchItem item)
+        {
+            ResultsList.SelectedItem = item;
+            ShowItemContextMenu(lbi, item);
+            e.Handled = true;
+        }
+    }
+
+    private void ShowItemContextMenu(FrameworkElement target, SearchItem item)
+    {
+        var cm = new ContextMenu();
+        cm.Closed += (_, _) => _contextMenuOpen = false;
+
+        cm.Items.Add(MakeMenuItem("Open", "\uE8A7", () =>
+        {
+            AppsAndRecentService.RecordLaunch(item, _settings);
+            AppsAndRecentService.Launch(item);
+            HideMenu();
+        }));
+
+        if (item.CanRunAsAdmin)
+        {
+            cm.Items.Add(MakeMenuItem("Run as administrator", "\uE7EF", () =>
+            {
+                AppsAndRecentService.RecordLaunch(item, _settings);
+                AppsAndRecentService.Launch(item, true);
+                HideMenu();
+            }));
+        }
+
+        if (item.IsFileOrFolder || (!string.IsNullOrWhiteSpace(item.FullPath) && File.Exists(item.FullPath)))
+        {
+            cm.Items.Add(MakeMenuItem("Open file location", "\uE8B7", () =>
+            {
+                AppsAndRecentService.OpenFileLocation(item);
+                HideMenu();
+            }));
+        }
+
+        if (item.IsApp)
+        {
+            bool isPinned = _settings.PinnedAppNames.Contains(item.Name, StringComparer.OrdinalIgnoreCase);
+            cm.Items.Add(MakeMenuItem(isPinned ? "Unpin from Start" : "Pin to Start", "\uE718", () =>
+            {
+                if (isPinned)
+                    _settings.PinnedAppNames.RemoveAll(n => n.Equals(item.Name, StringComparison.OrdinalIgnoreCase));
+                else
+                {
+                    if (_settings.PinnedAppNames.Count == 0)
+                        _settings.PinnedAppNames = _apps.GetPinnedApps(_settings).Select(p => p.Name).ToList();
+                    if (!_settings.PinnedAppNames.Contains(item.Name, StringComparer.OrdinalIgnoreCase))
+                        _settings.PinnedAppNames.Add(item.Name);
+                }
+                _settings.Save();
+                RefreshAppsAndRecent();
+            }));
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.FullPath) && !item.FullPath.EndsWith(":"))
+        {
+            cm.Items.Add(MakeMenuItem("Copy full path", "\uE8C8", () =>
+            {
+                System.Windows.Clipboard.SetText(item.FullPath);
+            }));
+
+            if (File.Exists(item.FullPath) || Directory.Exists(item.FullPath))
+            {
+                cm.Items.Add(MakeMenuItem("Properties", "\uE946", () =>
+                {
+                    var hwnd = new WindowInteropHelper(this).Handle;
+                    SHObjectProperties(hwnd, 0x00000002, item.FullPath, null); // SHOP_FILEPATH
+                    HideMenu();
+                }));
+            }
+        }
+
+        _contextMenuOpen = true;
+        cm.PlacementTarget = target;
+        cm.IsOpen = true;
+    }
+
+    private MenuItem MakeMenuItem(string header, string glyph, Action onClick)
+    {
+        var mi = new MenuItem
+        {
+            Header = header,
+            Icon = new TextBlock
+            {
+                Text = glyph,
+                FontFamily = (System.Windows.Media.FontFamily)FindResource("IconFont"),
+                FontSize = 13,
+                Foreground = System.Windows.Media.Brushes.White
+            }
+        };
+        mi.Click += (_, _) => onClick();
+        return mi;
+    }
+
+    private void LoadSettingsIntoUi()
+    {
+        ChkWinKey.IsChecked = _settings.InterceptWinKey;
+        ChkWinS.IsChecked = _settings.InterceptWinS;
+        ChkStartBtn.IsChecked = _settings.InterceptStartButton;
+        ChkAccent.IsChecked = _settings.UseWindowsAccentColor;
+        TxtExclusions.Text = string.Join(Environment.NewLine, _settings.ExcludedPaths);
+
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Search");
+            ChkHideTaskbarSearch.IsChecked = (key?.GetValue("SearchboxTaskbarMode") as int? ?? 2) == 0;
+            using var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+            ChkAutostart.IsChecked = runKey?.GetValue("AnotherEverythingStart") != null;
+        }
+        catch { }
+    }
+
+    private void SaveSettingsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.InterceptWinKey = ChkWinKey.IsChecked == true;
+        _settings.InterceptWinS = ChkWinS.IsChecked == true;
+        _settings.InterceptStartButton = ChkStartBtn.IsChecked == true;
+        _settings.UseWindowsAccentColor = ChkAccent.IsChecked == true;
+        _settings.ExcludedPaths = TxtExclusions.Text
+            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.Trim())
+            .Where(s => !string.IsNullOrEmpty(s))
+            .ToList();
+        _settings.Save();
+
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Search");
+            key.SetValue("SearchboxTaskbarMode", ChkHideTaskbarSearch.IsChecked == true ? 0 : 2, RegistryValueKind.DWord);
+            using var runKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+            if (ChkAutostart.IsChecked == true)
+            {
+                string? exePath = Environment.ProcessPath;
+                if (!string.IsNullOrEmpty(exePath))
+                    runKey.SetValue("AnotherEverythingStart", $"\"{exePath}\"");
+            }
+            else
+            {
+                runKey.DeleteValue("AnotherEverythingStart", false);
+            }
+        }
+        catch { }
+
+        ApplyVisualTheme();
+        SwitchToView(HomeView);
+    }
+
+    private void CloseSettingsBtn_Click(object sender, RoutedEventArgs e) => SwitchToView(HomeView);
+
+    private void OpenWinTaskbarSettings_Click(object sender, RoutedEventArgs e)
+    {
+        Process.Start(new ProcessStartInfo("ms-settings:taskbar") { UseShellExecute = true });
+        HideMenu();
+    }
+
+    private void PowerBtn_Click(object sender, RoutedEventArgs e) => PowerPopup.IsOpen = !PowerPopup.IsOpen;
+    private void PowerLock_Click(object sender, RoutedEventArgs e) { PowerPopup.IsOpen = false; HideMenu(); LockWorkStation(); }
+    private void PowerSleep_Click(object sender, RoutedEventArgs e) { PowerPopup.IsOpen = false; HideMenu(); Forms.Application.SetSuspendState(Forms.PowerState.Suspend, false, false); }
+    private void PowerRestart_Click(object sender, RoutedEventArgs e) { PowerPopup.IsOpen = false; HideMenu(); Process.Start("shutdown", "/r /t 0"); }
+    private void PowerShutdown_Click(object sender, RoutedEventArgs e) { PowerPopup.IsOpen = false; HideMenu(); Process.Start("shutdown", "/s /t 0"); }
+}
