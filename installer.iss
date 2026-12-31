@@ -40,8 +40,12 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"" --startup"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
+Filename: "schtasks.exe"; Parameters: "/Create /F /SC ONLOGON /TN ""{#MyAppName}"" /TR ""\""{app}\{#MyAppExeName}\"" --startup"""; Flags: runhidden; Tasks: autostart
 Filename: "cmd.exe"; Parameters: "/c where winget >nul 2>&1 && (if not exist ""%ProgramFiles%\Everything\Everything.exe"" winget install --id voidtools.Everything --exact --accept-package-agreements --accept-source-agreements) && (if exist ""%ProgramFiles%\Everything\Everything.exe"" start """" ""%ProgramFiles%\Everything\Everything.exe"" -startup)"; StatusMsg: "Installing and starting Voidtools Everything..."; Flags: runhidden waituntilterminated; Tasks: everything
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "schtasks.exe"; Parameters: "/Delete /F /TN ""{#MyAppName}"""; Flags: runhidden; RunOnceId: "RemoveLogonTask"

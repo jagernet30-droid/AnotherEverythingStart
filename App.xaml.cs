@@ -21,6 +21,13 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
 
+        try
+        {
+            System.Diagnostics.Process.GetCurrentProcess().PriorityClass =
+                System.Diagnostics.ProcessPriorityClass.AboveNormal;
+        }
+        catch { }
+
         // Safety fallback: if anything crashes unexpectedly, immediately release hooks so Windows Search takes over
         AppDomain.CurrentDomain.UnhandledException += (_, _) => _hooks?.Dispose();
         DispatcherUnhandledException += (_, args) =>
@@ -37,11 +44,13 @@ public partial class App : System.Windows.Application
         }
 
         _settings = AppSettings.Load();
-        // If Everything is installed but its background client isn't running yet, start it silently
-        new EverythingService().EnsureEverythingStarted();
+
+        // Install hooks FIRST so Win, Win+S, and taskbar Start/Search are hijacked immediately on launch!
+        _hooks = new SystemHookService(_settings);
+        _hooks.Start();
+
         _mainWindow = new MainWindow(_settings);
 
-        _hooks = new SystemHookService(_settings);
         _hooks.OnToggleRequested += (focusSearch, sx, sy) =>
         {
             Dispatcher.BeginInvoke(() => _mainWindow.ToggleMenu(focusSearch, sx, sy));
@@ -50,12 +59,16 @@ public partial class App : System.Windows.Application
         {
             Dispatcher.BeginInvoke(() => _mainWindow.HandleGlobalMouseDown(x, y));
         };
-        _hooks.Start();
+
+        // Start Everything silently in background if installed but not running yet
+        Task.Run(() => new EverythingService().EnsureEverythingStarted());
 
         SetupTrayIcon();
 
-        // Show once on first launch so user sees it immediately
-        _mainWindow.ShowMenu(false);
+        // Show menu immediately on manual launch (skip popup if launched silently at Windows logon via --startup)
+        bool isStartup = e.Args.Any(a => a.Equals("--startup", StringComparison.OrdinalIgnoreCase));
+        if (!isStartup)
+            _mainWindow.ShowMenu(false);
     }
 
     private Forms.ToolStripMenuItem? _pauseItem;

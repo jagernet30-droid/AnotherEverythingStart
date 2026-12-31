@@ -117,9 +117,17 @@ public class SystemHookService : IDisposable
         SystemEvents.SessionSwitch += OnSessionSwitch;
         SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
 
-        _rectPoller = new Thread(PollTaskbarButtonRects) { IsBackground = true, Name = "TaskbarRectPoller" };
+        // Populate Start & Search button rects immediately (waits up to 400ms max) so clicks hijack on frame 1!
+        var initDone = new ManualResetEventSlim(false);
+        _rectPoller = new Thread(() =>
+        {
+            RefreshTaskbarRectsOnce();
+            initDone.Set();
+            PollTaskbarButtonRects();
+        }) { IsBackground = true, Name = "TaskbarRectPoller" };
         _rectPoller.SetApartmentState(ApartmentState.MTA);
         _rectPoller.Start();
+        initDone.Wait(400);
     }
 
     private void InstallHooks()
@@ -161,54 +169,57 @@ public class SystemHookService : IDisposable
     {
         while (!_disposed)
         {
-            try
-            {
-                var starts = new List<RECT>();
-                var searches = new List<RECT>();
-
-                // Enumerate primary (Shell_TrayWnd) and all secondary (Shell_SecondaryTrayWnd) taskbars via Win32 FindWindowEx
-                foreach (var cls in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" })
-                {
-                    IntPtr tbHwnd = IntPtr.Zero;
-                    while ((tbHwnd = FindWindowEx(IntPtr.Zero, tbHwnd, cls, null)) != IntPtr.Zero)
-                    {
-                        try
-                        {
-                            var tb = AutomationElement.FromHandle(tbHwnd);
-                            if (tb == null) continue;
-
-                            var startEl = tb.FindFirst(TreeScope.Descendants,
-                                new PropertyCondition(AutomationElement.AutomationIdProperty, "StartButton"));
-                            if (startEl != null)
-                            {
-                                var r = startEl.Current.BoundingRectangle;
-                                if (!r.IsEmpty && r.Width > 5)
-                                    starts.Add(new RECT { Left = (int)r.Left, Top = (int)r.Top, Right = (int)r.Right, Bottom = (int)r.Bottom });
-                            }
-
-                            var searchEl = tb.FindFirst(TreeScope.Descendants,
-                                new PropertyCondition(AutomationElement.AutomationIdProperty, "SearchButton"));
-                            if (searchEl != null)
-                            {
-                                var r = searchEl.Current.BoundingRectangle;
-                                if (!r.IsEmpty && r.Width > 5)
-                                    searches.Add(new RECT { Left = (int)r.Left, Top = (int)r.Top, Right = (int)r.Right, Bottom = (int)r.Bottom });
-                            }
-                        }
-                        catch { }
-                    }
-                }
-
-                // Only overwrite cached rects if we actually found at least one Start button (never wipe on transient UIA hiccup)
-                if (starts.Count > 0)
-                    _startBtnRects = starts;
-                _searchBtnRects = searches;
-            }
-            catch { }
-
-            // Refresh every 4s (keeps idle CPU at ~0.0% while tracking taskbar layout changes)
             Thread.Sleep(4000);
+            RefreshTaskbarRectsOnce();
         }
+    }
+
+    private void RefreshTaskbarRectsOnce()
+    {
+        if (_disposed) return;
+        try
+        {
+            var starts = new List<RECT>();
+            var searches = new List<RECT>();
+
+            // Enumerate primary (Shell_TrayWnd) and all secondary (Shell_SecondaryTrayWnd) taskbars via Win32 FindWindowEx
+            foreach (var cls in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" })
+            {
+                IntPtr tbHwnd = IntPtr.Zero;
+                while ((tbHwnd = FindWindowEx(IntPtr.Zero, tbHwnd, cls, null)) != IntPtr.Zero)
+                {
+                    try
+                    {
+                        var tb = AutomationElement.FromHandle(tbHwnd);
+                        if (tb == null) continue;
+
+                        var startEl = tb.FindFirst(TreeScope.Descendants,
+                            new PropertyCondition(AutomationElement.AutomationIdProperty, "StartButton"));
+                        if (startEl != null)
+                        {
+                            var r = startEl.Current.BoundingRectangle;
+                            if (!r.IsEmpty && r.Width > 5)
+                                starts.Add(new RECT { Left = (int)r.Left, Top = (int)r.Top, Right = (int)r.Right, Bottom = (int)r.Bottom });
+                        }
+
+                        var searchEl = tb.FindFirst(TreeScope.Descendants,
+                            new PropertyCondition(AutomationElement.AutomationIdProperty, "SearchButton"));
+                        if (searchEl != null)
+                        {
+                            var r = searchEl.Current.BoundingRectangle;
+                            if (!r.IsEmpty && r.Width > 5)
+                                searches.Add(new RECT { Left = (int)r.Left, Top = (int)r.Top, Right = (int)r.Right, Bottom = (int)r.Bottom });
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (starts.Count > 0)
+                _startBtnRects = starts;
+            _searchBtnRects = searches;
+        }
+        catch { }
     }
 
     private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
