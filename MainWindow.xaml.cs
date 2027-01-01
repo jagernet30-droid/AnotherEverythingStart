@@ -56,6 +56,8 @@ public partial class MainWindow : Window
     private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll")]
+    private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern bool SHObjectProperties(IntPtr hwnd, uint shopObjectType, string pszObjectName, string? pszPropertyPage);
     [DllImport("user32.dll")]
@@ -109,6 +111,7 @@ public partial class MainWindow : Window
     private bool _homeAllIconsLoaded;
     private bool _allAppsIconsLoaded;
     private DateTime _lastRecentRefreshUtc = DateTime.MinValue;
+    private readonly DispatcherTimer _idleTrimTimer;
     private UpdateInfo? _pendingUpdate;
     private DateTime _lastShownUtc = DateTime.MinValue;
     private CancellationTokenSource? _previewCts;
@@ -128,6 +131,13 @@ public partial class MainWindow : Window
         {
             _searchDebounce.Stop();
             RunSearch();
+        };
+
+        _idleTrimTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+        _idleTrimTimer.Tick += (_, _) =>
+        {
+            _idleTrimTimer.Stop();
+            if (!IsVisible && !_settings.PerformanceMode) TrimIdleMemory();
         };
 
         SourceInitialized += (_, _) =>
@@ -173,8 +183,7 @@ public partial class MainWindow : Window
             var topApps = mostUsed.Take(10).ToList();
             var all = _apps.AllApps.ToList();
 
-            // Decode ONLY immediately visible icons (Pinned + TopApps for Search mode) at startup.
-            // HomeAll (collapsed) and AllApps (separate view) lazy-load their icons only if expanded!
+            bool perfMode = _settings.PerformanceMode;
             foreach (var p in pinned)
                 if (!string.IsNullOrEmpty(p.FullPath) && !p.FullPath.EndsWith(":"))
                     p.Icon = _apps.GetIcon(p.FullPath, false, true);
@@ -183,6 +192,17 @@ public partial class MainWindow : Window
                 if (!string.IsNullOrEmpty(t.FullPath) && !t.FullPath.EndsWith(":"))
                     t.Icon = _apps.GetIcon(t.FullPath, false, true);
 
+            if (perfMode)
+            {
+                foreach (var m in homeAll)
+                    if (m.Icon == null && !string.IsNullOrEmpty(m.FullPath) && !m.FullPath.EndsWith(":"))
+                        m.Icon = _apps.GetIcon(m.FullPath, false, true);
+
+                foreach (var a in all)
+                    if (a.Icon == null && !string.IsNullOrEmpty(a.FullPath) && !a.FullPath.EndsWith(":"))
+                        a.Icon = _apps.GetIcon(a.FullPath, false, false);
+            }
+
             Dispatcher.BeginInvoke(() =>
             {
                 _cachedPinned = pinned;
@@ -190,15 +210,27 @@ public partial class MainWindow : Window
                 _cachedTopApps = topApps;
                 _cachedHomeAll = homeAll;
                 _cachedAllApps = all;
-                _homeAllIconsLoaded = false;
-                _allAppsIconsLoaded = false;
+                _homeAllIconsLoaded = perfMode;
+                _allAppsIconsLoaded = perfMode;
                 _lastRecentRefreshUtc = DateTime.UtcNow;
                 PinnedGrid.ItemsSource = pinned;
                 RecentGrid.ItemsSource = _recentExpanded ? recent : recent.Take(6).ToList();
                 HomeAllGrid.ItemsSource = homeAll;
                 AllAppsList.ItemsSource = all;
+                if (!IsVisible && !perfMode) _idleTrimTimer.Start();
             });
         });
+    }
+
+    private static void TrimIdleMemory()
+    {
+        try
+        {
+            GC.Collect(1, GCCollectionMode.Optimized, false);
+            using var proc = Process.GetCurrentProcess();
+            SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
+        }
+        catch { }
     }
 
     private List<SearchItem> BuildRecentList(int maxTotal)
@@ -216,7 +248,7 @@ public partial class MainWindow : Window
 
     private void RefreshRecentLiveAsync(bool force = false)
     {
-        if (!force && (DateTime.UtcNow - _lastRecentRefreshUtc).TotalSeconds < 30)
+        if (!force && !_settings.PerformanceMode && (DateTime.UtcNow - _lastRecentRefreshUtc).TotalSeconds < 30)
             return;
         _lastRecentRefreshUtc = DateTime.UtcNow;
         Task.Run(() =>
@@ -301,6 +333,7 @@ public partial class MainWindow : Window
 
     public void ShowMenu(bool focusSearch, int screenX = int.MinValue, int screenY = int.MinValue)
     {
+        _idleTrimTimer.Stop();
         _isShowing = true;
         try
         {
@@ -470,6 +503,8 @@ public partial class MainWindow : Window
         _activeFilter = "All";
         UpdateFilterPillStyles();
         SwitchToView(HomeView);
+        _idleTrimTimer.Stop();
+        if (!_settings.PerformanceMode) _idleTrimTimer.Start();
     }
 
     private void ResetAllScrollPositions()
@@ -1408,6 +1443,7 @@ public partial class MainWindow : Window
         ChkWinS.IsChecked = _settings.InterceptWinS;
         ChkStartBtn.IsChecked = _settings.InterceptStartButton;
         ChkAccent.IsChecked = _settings.UseWindowsAccentColor;
+        ChkPerformanceMode.IsChecked = _settings.PerformanceMode;
         TxtExclusions.Text = string.Join(Environment.NewLine, _settings.ExcludedPaths);
 
         try
@@ -1424,8 +1460,12 @@ public partial class MainWindow : Window
     {
         _settings.InterceptWinKey = ChkWinKey.IsChecked == true;
         _settings.InterceptWinS = ChkWinS.IsChecked == true;
+        bool prevPerf = _settings.PerformanceMode;
         _settings.InterceptStartButton = ChkStartBtn.IsChecked == true;
         _settings.UseWindowsAccentColor = ChkAccent.IsChecked == true;
+        _settings.PerformanceMode = ChkPerformanceMode.IsChecked == true;
+        if (_settings.PerformanceMode) _idleTrimTimer.Stop();
+        if (prevPerf != _settings.PerformanceMode) RefreshAppsAndRecent();
         _settings.ExcludedPaths = TxtExclusions.Text
             .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
             .Select(s => s.Trim())

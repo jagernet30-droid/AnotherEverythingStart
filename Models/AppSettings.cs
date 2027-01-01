@@ -14,6 +14,7 @@ public class AppSettings
     public bool InterceptWinS { get; set; } = true;
     public bool InterceptStartButton { get; set; } = true;
     public bool UseWindowsAccentColor { get; set; } = true;
+    public bool PerformanceMode { get; set; } = true;
     public double AcrylicOpacity { get; set; } = 0.86;
     public int MaxEverythingResults { get; set; } = 60;
     public Dictionary<string, int> AppLaunchCounts { get; set; } = new(StringComparer.OrdinalIgnoreCase);

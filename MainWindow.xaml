@@ -559,6 +559,7 @@
                     <CheckBox x:Name="ChkStartBtn" Content="Intercept taskbar Start &amp; Search button clicks" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}" FontSize="13" Margin="0,4"/>
                     <CheckBox x:Name="ChkAccent" Content="Match Windows accent color on Start" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}" FontSize="13" Margin="0,4"/>
                     <CheckBox x:Name="ChkAutostart" Content="Start automatically with Windows" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}" FontSize="13" Margin="0,4"/>
+                    <CheckBox x:Name="ChkPerformanceMode" Content="Performance mode (preload all icons &amp; keep in RAM — uncheck for Low-RAM mode)" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}" FontSize="13" Margin="0,4"/>
                     <CheckBox x:Name="ChkHideTaskbarSearch" Content="Hide native Windows taskbar Search bar" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}" FontSize="13" Margin="0,4"/>
 
                     <TextBlock Text="Excluded folders from Everything search (one per line):" Foreground="#CCFFFFFF" FontSize="12.5" Margin="0,14,0,6"/>
