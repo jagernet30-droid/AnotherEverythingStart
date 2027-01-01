@@ -56,6 +56,8 @@ public partial class MainWindow : Window
     private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll")]
+    private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern bool SHObjectProperties(IntPtr hwnd, uint shopObjectType, string pszObjectName, string? pszPropertyPage);
     [DllImport("user32.dll")]
@@ -104,6 +106,12 @@ public partial class MainWindow : Window
     private List<SearchItem> _cachedPinned = new();
     private List<SearchItem> _cachedRecent = new();
     private List<SearchItem> _cachedTopApps = new();
+    private List<SearchItem> _cachedHomeAll = new();
+    private List<SearchItem> _cachedAllApps = new();
+    private bool _homeAllIconsLoaded;
+    private bool _allAppsIconsLoaded;
+    private DateTime _lastRecentRefreshUtc = DateTime.MinValue;
+    private readonly DispatcherTimer _idleTrimTimer;
     private UpdateInfo? _pendingUpdate;
     private DateTime _lastShownUtc = DateTime.MinValue;
     private CancellationTokenSource? _previewCts;
@@ -123,6 +131,13 @@ public partial class MainWindow : Window
         {
             _searchDebounce.Stop();
             RunSearch();
+        };
+
+        _idleTrimTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+        _idleTrimTimer.Tick += (_, _) =>
+        {
+            _idleTrimTimer.Stop();
+            if (!IsVisible) TrimIdleMemory();
         };
 
         SourceInitialized += (_, _) =>
@@ -164,31 +179,48 @@ public partial class MainWindow : Window
             var pinned = _apps.GetPinnedApps(_settings);
             var recent = BuildRecentList(24);
             var mostUsed = _apps.GetMostUsedApps(_settings);
+            var homeAll = mostUsed.Take(48).ToList();
+            var topApps = mostUsed.Take(10).ToList();
             var all = _apps.AllApps.ToList();
 
+            // Decode ONLY immediately visible icons (Pinned + TopApps for Search mode) at startup.
+            // HomeAll (collapsed) and AllApps (separate view) lazy-load their icons only if expanded!
             foreach (var p in pinned)
                 if (!string.IsNullOrEmpty(p.FullPath) && !p.FullPath.EndsWith(":"))
                     p.Icon = _apps.GetIcon(p.FullPath, false, true);
 
-            foreach (var m in mostUsed.Take(48))
-                if (!string.IsNullOrEmpty(m.FullPath) && !m.FullPath.EndsWith(":"))
-                    m.Icon = _apps.GetIcon(m.FullPath, false, true);
-
-            foreach (var a in all)
-                if (!string.IsNullOrEmpty(a.FullPath) && !a.FullPath.EndsWith(":"))
-                    a.Icon = _apps.GetIcon(a.FullPath, false, false);
+            foreach (var t in topApps)
+                if (!string.IsNullOrEmpty(t.FullPath) && !t.FullPath.EndsWith(":"))
+                    t.Icon = _apps.GetIcon(t.FullPath, false, true);
 
             Dispatcher.BeginInvoke(() =>
             {
                 _cachedPinned = pinned;
                 _cachedRecent = recent;
-                _cachedTopApps = mostUsed.Take(10).ToList();
+                _cachedTopApps = topApps;
+                _cachedHomeAll = homeAll;
+                _cachedAllApps = all;
+                _homeAllIconsLoaded = false;
+                _allAppsIconsLoaded = false;
+                _lastRecentRefreshUtc = DateTime.UtcNow;
                 PinnedGrid.ItemsSource = pinned;
                 RecentGrid.ItemsSource = _recentExpanded ? recent : recent.Take(6).ToList();
-                HomeAllGrid.ItemsSource = mostUsed.Take(48).ToList();
+                HomeAllGrid.ItemsSource = homeAll;
                 AllAppsList.ItemsSource = all;
+                if (!IsVisible) _idleTrimTimer.Start();
             });
         });
+    }
+
+    private void TrimIdleMemory()
+    {
+        try
+        {
+            GC.Collect(1, GCCollectionMode.Optimized, false);
+            using var proc = Process.GetCurrentProcess();
+            SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
+        }
+        catch { }
     }
 
     private List<SearchItem> BuildRecentList(int maxTotal)
@@ -204,8 +236,11 @@ public partial class MainWindow : Window
         return combined;
     }
 
-    private void RefreshRecentLiveAsync()
+    private void RefreshRecentLiveAsync(bool force = false)
     {
+        if (!force && (DateTime.UtcNow - _lastRecentRefreshUtc).TotalSeconds < 30)
+            return;
+        _lastRecentRefreshUtc = DateTime.UtcNow;
         Task.Run(() =>
         {
             var recent = BuildRecentList(24);
@@ -288,6 +323,7 @@ public partial class MainWindow : Window
 
     public void ShowMenu(bool focusSearch, int screenX = int.MinValue, int screenY = int.MinValue)
     {
+        _idleTrimTimer.Stop();
         _isShowing = true;
         try
         {
@@ -457,6 +493,8 @@ public partial class MainWindow : Window
         _activeFilter = "All";
         UpdateFilterPillStyles();
         SwitchToView(HomeView);
+        _idleTrimTimer.Stop();
+        _idleTrimTimer.Start();
     }
 
     private void ResetAllScrollPositions()
@@ -478,6 +516,18 @@ public partial class MainWindow : Window
         bool expand = HomeAllGrid.Visibility != Visibility.Visible;
         HomeAllGrid.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
         HomeAllChevron.Text = expand ? "\uE70E" : "\uE70D";
+
+        if (expand && !_homeAllIconsLoaded)
+        {
+            _homeAllIconsLoaded = true;
+            var items = _cachedHomeAll;
+            Task.Run(() =>
+            {
+                foreach (var m in items)
+                    if (m.Icon == null && !string.IsNullOrEmpty(m.FullPath) && !m.FullPath.EndsWith(":"))
+                        m.Icon = _apps.GetIcon(m.FullPath, false, true);
+            });
+        }
     }
 
     public void OpenSettingsView()
@@ -930,7 +980,21 @@ public partial class MainWindow : Window
         }
     }
 
-    private void AllAppsBtn_Click(object sender, RoutedEventArgs e) => SwitchToView(AllAppsView);
+    private void AllAppsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SwitchToView(AllAppsView);
+        if (!_allAppsIconsLoaded)
+        {
+            _allAppsIconsLoaded = true;
+            var items = _cachedAllApps;
+            Task.Run(() =>
+            {
+                foreach (var a in items)
+                    if (a.Icon == null && !string.IsNullOrEmpty(a.FullPath) && !a.FullPath.EndsWith(":"))
+                        a.Icon = _apps.GetIcon(a.FullPath, false, false);
+            });
+        }
+    }
     private void BackToHomeBtn_Click(object sender, RoutedEventArgs e) => SwitchToView(HomeView);
 
     private void AllAppsList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
@@ -1305,7 +1369,7 @@ public partial class MainWindow : Window
                 {
                     try { File.Delete(item.FullPath); } catch { }
                 }
-                RefreshRecentLiveAsync();
+                RefreshRecentLiveAsync(force: true);
             }));
         }
 
