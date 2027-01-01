@@ -104,6 +104,7 @@ public partial class MainWindow : Window
     private List<SearchItem> _cachedPinned = new();
     private List<SearchItem> _cachedRecent = new();
     private List<SearchItem> _cachedTopApps = new();
+    private UpdateInfo? _pendingUpdate;
     private DateTime _lastShownUtc = DateTime.MinValue;
     private CancellationTokenSource? _previewCts;
 
@@ -1017,6 +1018,53 @@ public partial class MainWindow : Window
             app.SetPaused(true);
         else
             HideMenu();
+    }
+
+    public void ShowUpdateAvailable(UpdateInfo info)
+    {
+        _pendingUpdate = info;
+        UpdateBannerText.Text = $"Update available: v{info.LatestVersion} (current: v{UpdateCheckService.CurrentVersion})";
+        UpdateNowBtn.Content = "Update now";
+        UpdateNowBtn.IsEnabled = true;
+        UpdateBanner.Visibility = Visibility.Visible;
+    }
+
+    private async void CheckForUpdatesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        MorePopup.IsOpen = false;
+        await CheckForUpdatesInteractiveAsync();
+    }
+
+    public async Task CheckForUpdatesInteractiveAsync()
+    {
+        UpdateBannerText.Text = $"Checking for updates... (current: v{UpdateCheckService.CurrentVersion})";
+        UpdateNowBtn.Visibility = Visibility.Collapsed;
+        UpdateBanner.Visibility = Visibility.Visible;
+
+        var info = await UpdateCheckService.CheckForUpdateAsync();
+        if (info != null)
+        {
+            UpdateNowBtn.Visibility = Visibility.Visible;
+            ShowUpdateAvailable(info);
+        }
+        else
+        {
+            UpdateBannerText.Text = $"You're up to date (v{UpdateCheckService.CurrentVersion})";
+        }
+    }
+
+    private async void UpdateNowBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pendingUpdate == null) return;
+        UpdateNowBtn.IsEnabled = false;
+        UpdateNowBtn.Content = "Downloading...";
+        await UpdateCheckService.DownloadAndLaunchInstallerAsync(_pendingUpdate);
+        HideMenu();
+    }
+
+    private void DismissUpdateBtn_Click(object sender, RoutedEventArgs e)
+    {
+        UpdateBanner.Visibility = Visibility.Collapsed;
     }
 
     private void InstallEverythingBtn_Click(object sender, RoutedEventArgs e)

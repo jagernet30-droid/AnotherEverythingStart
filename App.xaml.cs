@@ -68,6 +68,15 @@ public partial class App : System.Windows.Application
         // Start Everything silently in background if installed but not running yet
         Task.Run(() => new EverythingService().EnsureEverythingStarted());
 
+        // Silently check GitHub Releases for updates 6s after startup (zero startup overhead)
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(6000);
+            var update = await UpdateCheckService.CheckForUpdateAsync();
+            if (update != null)
+                Dispatcher.BeginInvoke(() => _mainWindow.ShowUpdateAvailable(update));
+        });
+
         SetupTrayIcon();
 
         // Show menu immediately on manual launch (skip popup if launched silently at Windows logon via --startup)
@@ -107,6 +116,11 @@ public partial class App : System.Windows.Application
         menu.Items.Add("Open Start / Search", null, (_, _) => Dispatcher.BeginInvoke(() => _mainWindow.ShowMenu(true)));
         menu.Items.Add("Menu & Search Settings", null, (_, _) => Dispatcher.BeginInvoke(() => _mainWindow.OpenSettingsView()));
         menu.Items.Add("Refresh Apps", null, (_, _) => Dispatcher.BeginInvoke(() => _mainWindow.RefreshAppsAndRecent()));
+        menu.Items.Add("Check for Updates", null, (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            _mainWindow.ShowMenu(false);
+            _ = _mainWindow.CheckForUpdatesInteractiveAsync();
+        }));
         _pauseItem = new Forms.ToolStripMenuItem("Restore Windows default Start Menu (Paused)");
         _pauseItem.Click += (_, _) => SetPaused(!_hooks.IsPaused);
         menu.Items.Add(_pauseItem);

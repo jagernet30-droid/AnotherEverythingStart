@@ -30,8 +30,8 @@
             </Grid.RowDefinitions>
 
             <!-- TOP: Windows 11 Pill Search Box (matches Build 26300 soft dark pill + blue search icon) -->
-            <Border Grid.Row="0" Margin="28,22,28,12"
-                    Background="#4C140A1E"
+            <StackPanel Grid.Row="0" Margin="28,22,28,12">
+            <Border Background="#4C140A1E"
                     BorderBrush="#1AFFFFFF"
                     BorderThickness="1"
                     CornerRadius="19"
@@ -80,6 +80,24 @@
                     </Button>
                 </Grid>
             </Border>
+
+            <!-- Subtle Update Available Banner (hidden unless a newer GitHub Release exists) -->
+            <Border x:Name="UpdateBanner" Visibility="Collapsed"
+                    Background="#2460CDFF" BorderBrush="#4860CDFF" BorderThickness="1"
+                    CornerRadius="8" Padding="12,6" Margin="0,8,0,0">
+                <Grid>
+                    <TextBlock x:Name="UpdateBannerText" Text="Update available" FontSize="12"
+                               VerticalAlignment="Center" Foreground="#F5FFFFFF"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="UpdateNowBtn" Style="{StaticResource Win11PillButton}" Content="Update now"
+                                Padding="10,3" Margin="0,0,6,0" Click="UpdateNowBtn_Click"/>
+                        <Button Style="{StaticResource Win11IconButton}" Padding="6,3" Click="DismissUpdateBtn_Click" ToolTip="Dismiss">
+                            <TextBlock Text="&#xE711;" FontFamily="{StaticResource IconFont}" FontSize="10"/>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+            </StackPanel>
 
             <!-- MIDDLE: Home View (1:1 Build 26300 unified scroll: 8-col Pinned + 3-col Recent + All) -->
             <ScrollViewer x:Name="HomeView" Grid.Row="1" Margin="26,4,22,8" VerticalScrollBarVisibility="Auto"
@@ -574,7 +592,7 @@
                     <!-- Right: Subtle More (•••) + Real Windows Settings + Power (1:1 Vanilla Win 11) -->
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
                         <Button x:Name="MoreMenuBtn" Style="{StaticResource Win11IconButton}" Click="MoreMenuBtn_Click"
-                                ToolTip="Menu options (Compare / Pin / Config)" Margin="0,0,2,0">
+                                ToolTip="Menu options" Margin="0,0,2,0">
                             <TextBlock Text="&#xE712;" FontFamily="{StaticResource IconFont}" FontSize="15" Foreground="#B8FFFFFF"/>
                         </Button>
                         <Button Style="{StaticResource Win11IconButton}" Click="OpenWindowsSettingsBtn_Click"
@@ -588,10 +606,10 @@
                 </Grid>
             </Border>
 
-            <!-- More Options Flyout (Restore Windows Default Start Menu + Menu & Search Settings) -->
+            <!-- More Options Flyout (Restore Windows Default Start Menu + Check for Updates + Settings) -->
             <Popup x:Name="MorePopup" PlacementTarget="{Binding ElementName=MoreMenuBtn}" Placement="Top"
                    StaysOpen="False" AllowsTransparency="True" VerticalOffset="-8" HorizontalOffset="-155">
-                <Border Background="#F224142C" BorderBrush="#30FFFFFF" BorderThickness="1" CornerRadius="8" Padding="6" Width="255">
+                <Border Background="#F52B2B2B" BorderBrush="#30FFFFFF" BorderThickness="1" CornerRadius="8" Padding="6" Width="255">
                     <StackPanel>
                         <Button Style="{StaticResource Win11ActionButton}" Click="RestoreWindowsStartBtn_Click">
                             <StackPanel Orientation="Horizontal">
@@ -600,6 +618,12 @@
                             </StackPanel>
                         </Button>
                         <Border Height="1" Background="#1FFFFFFF" Margin="6,4"/>
+                        <Button Style="{StaticResource Win11ActionButton}" Click="CheckForUpdatesBtn_Click">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE895;" FontFamily="{StaticResource IconFont}" FontSize="13" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="CheckUpdatesMenuText" Text="Check for updates"/>
+                            </StackPanel>
+                        </Button>
                         <Button Style="{StaticResource Win11ActionButton}" Click="FooterSettingsBtn_Click">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE9E9;" FontFamily="{StaticResource IconFont}" FontSize="13" Margin="0,0,10,0" VerticalAlignment="Center"/>
@@ -613,7 +637,7 @@
             <!-- Power Flyout Popup -->
             <Popup x:Name="PowerPopup" PlacementTarget="{Binding ElementName=PowerBtn}" Placement="Top"
                    StaysOpen="False" AllowsTransparency="True" VerticalOffset="-8" HorizontalOffset="-60">
-                <Border Background="#EB22142A" BorderBrush="#30FFFFFF" BorderThickness="1" CornerRadius="8" Padding="6" Width="150">
+                <Border Background="#F52B2B2B" BorderBrush="#30FFFFFF" BorderThickness="1" CornerRadius="8" Padding="6" Width="150">
                     <StackPanel>
                         <Button Style="{StaticResource Win11ActionButton}" Click="PowerLock_Click">
                             <StackPanel Orientation="Horizontal">
