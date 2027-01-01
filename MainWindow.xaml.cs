@@ -56,8 +56,6 @@ public partial class MainWindow : Window
     private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
-    [DllImport("kernel32.dll")]
-    private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern bool SHObjectProperties(IntPtr hwnd, uint shopObjectType, string pszObjectName, string? pszPropertyPage);
     [DllImport("user32.dll")]
@@ -111,7 +109,6 @@ public partial class MainWindow : Window
     private bool _homeAllIconsLoaded;
     private bool _allAppsIconsLoaded;
     private DateTime _lastRecentRefreshUtc = DateTime.MinValue;
-    private readonly DispatcherTimer _idleTrimTimer;
     private UpdateInfo? _pendingUpdate;
     private DateTime _lastShownUtc = DateTime.MinValue;
     private CancellationTokenSource? _previewCts;
@@ -131,13 +128,6 @@ public partial class MainWindow : Window
         {
             _searchDebounce.Stop();
             RunSearch();
-        };
-
-        _idleTrimTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
-        _idleTrimTimer.Tick += (_, _) =>
-        {
-            _idleTrimTimer.Stop();
-            if (!IsVisible) TrimIdleMemory();
         };
 
         SourceInitialized += (_, _) =>
@@ -207,20 +197,8 @@ public partial class MainWindow : Window
                 RecentGrid.ItemsSource = _recentExpanded ? recent : recent.Take(6).ToList();
                 HomeAllGrid.ItemsSource = homeAll;
                 AllAppsList.ItemsSource = all;
-                if (!IsVisible) _idleTrimTimer.Start();
             });
         });
-    }
-
-    private void TrimIdleMemory()
-    {
-        try
-        {
-            GC.Collect(1, GCCollectionMode.Optimized, false);
-            using var proc = Process.GetCurrentProcess();
-            SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
-        }
-        catch { }
     }
 
     private List<SearchItem> BuildRecentList(int maxTotal)
@@ -323,7 +301,6 @@ public partial class MainWindow : Window
 
     public void ShowMenu(bool focusSearch, int screenX = int.MinValue, int screenY = int.MinValue)
     {
-        _idleTrimTimer.Stop();
         _isShowing = true;
         try
         {
@@ -493,8 +470,6 @@ public partial class MainWindow : Window
         _activeFilter = "All";
         UpdateFilterPillStyles();
         SwitchToView(HomeView);
-        _idleTrimTimer.Stop();
-        _idleTrimTimer.Start();
     }
 
     private void ResetAllScrollPositions()

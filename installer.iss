@@ -1,6 +1,6 @@
 ; Inno Setup 6 Script for AnotherEverythingStart
 #define MyAppName "AnotherEverythingStart"
-#define MyAppVersion "1.0.2"
+#define MyAppVersion "1.0.3"
 #define MyAppPublisher "AnotherEverythingStart"
 #define MyAppExeName "AnotherEverythingStart.exe"
 
