@@ -1003,6 +1003,13 @@ public partial class MainWindow : Window
         HideMenu();
     }
 
+    private void BestMatchCard_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_bestMatch == null) return;
+        ShowItemContextMenu(BestMatchCard, _bestMatch);
+        e.Handled = true;
+    }
+
     private void MoreMenuBtn_Click(object sender, RoutedEventArgs e) => MorePopup.IsOpen = !MorePopup.IsOpen;
 
     private void OpenWindowsSettingsBtn_Click(object sender, RoutedEventArgs e)
@@ -1186,7 +1193,20 @@ public partial class MainWindow : Window
     private void ShowItemContextMenu(FrameworkElement target, SearchItem item)
     {
         var cm = new ContextMenu();
-        cm.Closed += (_, _) => _contextMenuOpen = false;
+        cm.Closed += (_, _) =>
+        {
+            _contextMenuOpen = false;
+            // If user dismissed the context menu by clicking OUTSIDE our Start Menu window,
+            // another window is now foreground — hide the Start Menu immediately instead of getting stuck!
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                if (!IsVisible || _contextMenuOpen || PowerPopup.IsOpen || MorePopup.IsOpen) return;
+                var myHwnd = new WindowInteropHelper(this).Handle;
+                var fg = GetForegroundWindow();
+                if (myHwnd != IntPtr.Zero && fg != myHwnd && !IsForegroundScreenshotTool())
+                    HideMenu("ContextMenuClickOutside");
+            });
+        };
 
         cm.Items.Add(MakeMenuItem("Open", "\uE8A7", () =>
         {
@@ -1205,7 +1225,22 @@ public partial class MainWindow : Window
             }));
         }
 
-        if (item.IsFileOrFolder || (!string.IsNullOrWhiteSpace(item.FullPath) && File.Exists(item.FullPath)))
+        if (_apps.TryResolveInstallFolder(item, out string resolvedPath, out bool isSteamGame))
+        {
+            cm.Items.Add(MakeMenuItem(isSteamGame ? "Open game folder" : "Open file location", "\uE8B7", () =>
+            {
+                try
+                {
+                    if (Directory.Exists(resolvedPath))
+                        Process.Start("explorer.exe", $"\"{resolvedPath}\"");
+                    else if (File.Exists(resolvedPath))
+                        Process.Start("explorer.exe", $"/select,\"{resolvedPath}\"");
+                }
+                catch { }
+                HideMenu();
+            }));
+        }
+        else if (item.IsFileOrFolder || (!string.IsNullOrWhiteSpace(item.FullPath) && File.Exists(item.FullPath)))
         {
             cm.Items.Add(MakeMenuItem("Open file location", "\uE8B7", () =>
             {

@@ -84,6 +84,10 @@ public class AppsAndRecentService
     private const uint FILE_ATTRIBUTE_DIRECTORY = 0x10;
     private const uint FILE_ATTRIBUTE_NORMAL = 0x80;
 
+    private Dictionary<string, string> _steamByName = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string> _steamByAppId = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string> _lnkByName = new(StringComparer.OrdinalIgnoreCase);
+
     public IReadOnlyList<SearchItem> AllApps => _apps;
 
     public void RefreshApps()
@@ -133,6 +137,7 @@ public class AppsAndRecentService
         catch { }
 
         // 2. Also scan Start Menu .lnk shortcuts for any portable/custom shortcuts not in AppsFolder
+        var lnkMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         string[] startDirs =
         {
             Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu),
@@ -148,6 +153,7 @@ public class AppsAndRecentService
                 {
                     var name = Path.GetFileNameWithoutExtension(file);
                     if (string.IsNullOrWhiteSpace(name)) continue;
+                    lnkMap.TryAdd(name, file);
                     if (name.Contains("Uninstall", StringComparison.OrdinalIgnoreCase) ||
                         name.Contains("Readme", StringComparison.OrdinalIgnoreCase) ||
                         name.Contains("Help", StringComparison.OrdinalIgnoreCase) ||
@@ -169,6 +175,8 @@ public class AppsAndRecentService
             }
             catch { }
         }
+        _lnkByName = lnkMap;
+        IndexSteamLibraries();
 
         // Common built-in Windows apps (UWP / inbox) so they're always searchable even without .lnk
         var inboxApps = new (string Name, string Target, string Glyph)[]
@@ -599,6 +607,100 @@ public class AppsAndRecentService
                 Process.Start("explorer.exe", $"\"{item.FullPath}\"");
         }
         catch { }
+    }
+
+    private void IndexSteamLibraries()
+    {
+        var byName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var byId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            string? steamRoot = null;
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam"))
+                steamRoot = key?.GetValue("SteamPath") as string;
+            if (string.IsNullOrWhiteSpace(steamRoot) || !Directory.Exists(steamRoot))
+                steamRoot = @"C:\Program Files (x86)\Steam";
+            if (!Directory.Exists(steamRoot)) return;
+
+            var libRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { steamRoot };
+            string vdf = Path.Combine(steamRoot, "steamapps", "libraryfolders.vdf");
+            if (File.Exists(vdf))
+            {
+                foreach (var line in File.ReadLines(vdf))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(line, "\"path\"\\s+\"([^\"]+)\"");
+                    if (m.Success)
+                    {
+                        string p = m.Groups[1].Value.Replace(@"\\", @"\");
+                        if (Directory.Exists(p)) libRoots.Add(p);
+                    }
+                }
+            }
+
+            foreach (var lib in libRoots)
+            {
+                string steamapps = Path.Combine(lib, "steamapps");
+                if (!Directory.Exists(steamapps)) continue;
+                foreach (var acf in Directory.EnumerateFiles(steamapps, "appmanifest_*.acf"))
+                {
+                    try
+                    {
+                        string content = File.ReadAllText(acf);
+                        var idM = System.Text.RegularExpressions.Regex.Match(content, "\"appid\"\\s+\"(\\d+)\"");
+                        var nameM = System.Text.RegularExpressions.Regex.Match(content, "\"name\"\\s+\"([^\"]+)\"");
+                        var dirM = System.Text.RegularExpressions.Regex.Match(content, "\"installdir\"\\s+\"([^\"]+)\"");
+                        if (dirM.Success)
+                        {
+                            string gameDir = Path.Combine(steamapps, "common", dirM.Groups[1].Value);
+                            if (Directory.Exists(gameDir))
+                            {
+                                if (idM.Success) byId.TryAdd(idM.Groups[1].Value, gameDir);
+                                if (nameM.Success) byName.TryAdd(nameM.Groups[1].Value, gameDir);
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+
+        _steamByName = byName;
+        _steamByAppId = byId;
+    }
+
+    public bool TryResolveInstallFolder(SearchItem item, out string folderOrFile, out bool isSteamGame)
+    {
+        folderOrFile = "";
+        isSteamGame = false;
+        if (!item.IsApp) return false;
+
+        // 1. Check Steam library by appid (from steam://rungameid/) or exact game name
+        var idMatch = System.Text.RegularExpressions.Regex.Match(
+            item.FullPath + " " + item.LaunchTarget + " " + item.LaunchArgs,
+            @"rungameid[/\\](\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (idMatch.Success && _steamByAppId.TryGetValue(idMatch.Groups[1].Value, out var steamDirById) && Directory.Exists(steamDirById))
+        {
+            folderOrFile = steamDirById;
+            isSteamGame = true;
+            return true;
+        }
+        if (_steamByName.TryGetValue(item.Name, out var steamDirByName) && Directory.Exists(steamDirByName))
+        {
+            folderOrFile = steamDirByName;
+            isSteamGame = true;
+            return true;
+        }
+
+        // 2. For Win32 apps indexed via shell:AppsFolder, fall back to their Start Menu .lnk shortcut so "Open file location" works!
+        if (item.FullPath.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase) &&
+            _lnkByName.TryGetValue(item.Name, out var lnkPath) && File.Exists(lnkPath))
+        {
+            folderOrFile = lnkPath;
+            return true;
+        }
+
+        return false;
     }
 
     private static SearchItem CloneForUi(SearchItem a) => new()

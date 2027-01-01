@@ -355,7 +355,8 @@
                             <TextBlock Text="Best match" FontSize="12" FontWeight="SemiBold" Foreground="#CCFFFFFF" Margin="8,0,0,5"/>
                             <Border x:Name="BestMatchCard" Background="#22FFFFFF" BorderBrush="#28FFFFFF" BorderThickness="1"
                                     CornerRadius="8" Padding="8,10,12,10" Cursor="Hand"
-                                    MouseLeftButtonDown="BestMatchCard_MouseLeftButtonDown">
+                                    MouseLeftButtonDown="BestMatchCard_MouseLeftButtonDown"
+                                    MouseRightButtonUp="BestMatchCard_MouseRightButtonUp">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="10"/>
