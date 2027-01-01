@@ -2,7 +2,19 @@
 
 **A free, open-source, 1:1 native Windows 11 Start Menu & Search replacement powered by [Voidtools Everything](https://www.voidtools.com/).**
 
-If you love **Voidtools Everything's `<1ms` instant file search** but hate its retro Win32 spreadsheet UI — and don't want a floating macOS Spotlight clone (Flow Launcher / PowerToys Run), a separate taskbar toolbar (EverythingToolbar), or a paid Start Menu suite (\$7 Stardock Start11) — **AnotherEverythingStart** puts the Everything search engine directly inside a **pixel-accurate Windows 11 Fluent Acrylic Start Menu**.
+Type **`network`** into stock Windows 11 Search and you get a Control Panel icon, half-missing folders, and slow indexing. Type **`network`** into **AnotherEverythingStart** and you get `Network & internet`, `Network Connections`, `Wi-Fi settings`, `Ethernet settings`, and every matching file on your drives in **`<1ms`** — inside a pixel-accurate Windows 11 Fluent Acrylic UI.
+
+![Native Windows 11 Search vs AnotherEverythingStart](assets/compare-windows-search.png)
+
+## 1:1 Native Windows 11 Start Menu — Real Screenshots
+
+No weird custom themes or "Walmart Windows" layouts. AnotherEverythingStart automatically imports your **real Windows 11 Pinned apps**, **Recent files & Recently added apps**, **Windows Accent Color**, and **Light/Dark mode** with real DWM frosted Acrylic blur.
+
+![Native Windows 11 Start Menu vs AnotherEverythingStart](assets/compare-start-menu.png)
+
+## Voidtools Everything & EverythingToolbar — Without the Tradeoffs
+
+If you love **Voidtools Everything's `<1ms` instant file search** but hate its retro Win32 spreadsheet UI — and don't want a floating macOS Spotlight clone (Flow Launcher / PowerToys Run), a separate taskbar flyout (EverythingToolbar), or a paid Start Menu suite (\$7 Stardock Start11) — **AnotherEverythingStart** puts the Everything engine directly inside your Windows 11 Start Menu.
 
 ![Voidtools Everything UI vs AnotherEverythingStart](assets/compare-everything-ui.png)
 
@@ -11,18 +23,6 @@ If you love **Voidtools Everything's `<1ms` instant file search** but hate its r
 EverythingToolbar is great for file search, but it's a separate search flyout that doesn't search Windows Settings or replace the Start Menu. AnotherEverythingStart gives you the full native Start Menu, Windows Settings, Microsoft Store apps, and Everything in one unified window.
 
 ![EverythingToolbar vs AnotherEverythingStart](assets/compare-everythingtoolbar.png)
-
-## 1:1 Native Windows 11 Start Menu — Real Screenshots
-
-No weird custom themes or "Walmart Windows" layouts. AnotherEverythingStart automatically imports your **real Windows 11 Pinned apps**, **Recent files & Recently added apps**, **Windows Accent Color**, and **Light/Dark mode** with real DWM frosted Acrylic blur.
-
-![Native Windows 11 Start Menu vs AnotherEverythingStart](assets/compare-start-menu.png)
-
-### Instant `<1ms` Search: Everything Files + Windows Settings + All Apps
-
-Searching in Windows 11 shouldn't force you to choose between **local files** (Voidtools Everything) and **Windows Settings / Microsoft Store apps** (Windows Search). AnotherEverythingStart combines all three in one native Windows 11 Search layout with instant full paths, grouped/flat toggle, and a slim right-side preview pane (including image thumbnails).
-
-![Native Windows 11 Search vs AnotherEverythingStart](assets/compare-windows-search.png)
 
 ## How It Compares
 
