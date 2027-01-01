@@ -440,7 +440,7 @@ public class AppsAndRecentService
         return results;
     }
 
-    public List<SearchItem> SearchApps(string query, int maxResults = 6)
+    public List<SearchItem> SearchApps(string query, AppSettings? settings = null, int maxResults = 6)
     {
         if (string.IsNullOrWhiteSpace(query)) return new List<SearchItem>();
         var q = query.Trim().ToLowerInvariant();
@@ -457,6 +457,12 @@ public class AppsAndRecentService
 
             if (score > 0)
             {
+                // Capped 14-day frecency tie-breaker (+0..+120): breaks ties within the same match tier
+                // without ever overriding an exact match (1750) or jumping tiers.
+                double usage = settings?.GetDecayedUsageScore(app.Name) ?? 0;
+                if (usage > 0)
+                    score += Math.Min(120.0, Math.Log2(usage + 1.0) * 30.0);
+
                 var c = CloneForUi(app);
                 c.Score = score;
                 hits.Add(c);
@@ -469,7 +475,7 @@ public class AppsAndRecentService
     public List<SearchItem> GetMostUsedApps(AppSettings settings)
     {
         return _apps
-            .OrderByDescending(a => settings.AppLaunchCounts.TryGetValue(a.Name, out int c) ? c : 0)
+            .OrderByDescending(a => settings.GetDecayedUsageScore(a.Name))
             .ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
             .Select(CloneForUi)
             .ToList();
@@ -477,9 +483,8 @@ public class AppsAndRecentService
 
     public static void RecordLaunch(SearchItem item, AppSettings settings)
     {
-        if (item.Category != SearchCategory.App || string.IsNullOrWhiteSpace(item.Name)) return;
-        settings.AppLaunchCounts.TryGetValue(item.Name, out int cur);
-        settings.AppLaunchCounts[item.Name] = cur + 1;
+        if (item.Category is not (SearchCategory.App or SearchCategory.Setting) || string.IsNullOrWhiteSpace(item.Name)) return;
+        settings.RecordUsage(item.Name);
         settings.Save();
     }
 

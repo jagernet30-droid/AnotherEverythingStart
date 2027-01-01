@@ -3,6 +3,12 @@ using System.Text.Json;
 
 namespace Win11SearchMenu.Models;
 
+public class AppUsageEntry
+{
+    public double Score { get; set; }
+    public DateTime LastUsedUtc { get; set; } = DateTime.UtcNow;
+}
+
 public class AppSettings
 {
     public double MenuWidth { get; set; } = 860;
@@ -17,7 +23,34 @@ public class AppSettings
     public bool PerformanceMode { get; set; } = true;
     public double AcrylicOpacity { get; set; } = 0.86;
     public int MaxEverythingResults { get; set; } = 60;
+    public string DismissedUpdateTag { get; set; } = "";
     public Dictionary<string, int> AppLaunchCounts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, AppUsageEntry> AppUsage { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public double GetDecayedUsageScore(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return 0;
+        if (AppUsage.TryGetValue(name, out var entry) && entry.Score > 0)
+        {
+            double days = Math.Max(0, (DateTime.UtcNow - entry.LastUsedUtc).TotalDays);
+            return entry.Score * Math.Pow(0.5, days / 14.0);
+        }
+        // Seamless fallback for existing flat launch counts
+        if (AppLaunchCounts.TryGetValue(name, out int legacy) && legacy > 0)
+            return legacy;
+        return 0;
+    }
+
+    public void RecordUsage(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return;
+        double current = GetDecayedUsageScore(name);
+        AppUsage[name] = new AppUsageEntry
+        {
+            Score = Math.Min(100.0, current + 1.0),
+            LastUsedUtc = DateTime.UtcNow
+        };
+    }
     public List<string> ExcludedPaths { get; set; } = new()
     {
         @"C:\Windows\WinSxS",

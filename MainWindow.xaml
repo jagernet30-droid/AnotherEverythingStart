@@ -81,21 +81,28 @@
                 </Grid>
             </Border>
 
-            <!-- Subtle Update Available Banner (hidden unless a newer GitHub Release exists) -->
+            <!-- Subtle Update Available Banner (compact 1-line bar + optional collapsible What's New, dismissable per version) -->
             <Border x:Name="UpdateBanner" Visibility="Collapsed"
-                    Background="#2460CDFF" BorderBrush="#4860CDFF" BorderThickness="1"
+                    Background="#1C60CDFF" BorderBrush="#3860CDFF" BorderThickness="1"
                     CornerRadius="8" Padding="12,6" Margin="0,8,0,0">
-                <Grid>
-                    <TextBlock x:Name="UpdateBannerText" Text="Update available" FontSize="12"
-                               VerticalAlignment="Center" Foreground="#F5FFFFFF"/>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button x:Name="UpdateNowBtn" Style="{StaticResource Win11PillButton}" Content="Update now"
-                                Padding="10,3" Margin="0,0,6,0" Click="UpdateNowBtn_Click"/>
-                        <Button Style="{StaticResource Win11IconButton}" Padding="6,3" Click="DismissUpdateBtn_Click" ToolTip="Dismiss">
-                            <TextBlock Text="&#xE711;" FontFamily="{StaticResource IconFont}" FontSize="10"/>
-                        </Button>
-                    </StackPanel>
-                </Grid>
+                <StackPanel>
+                    <Grid>
+                        <TextBlock x:Name="UpdateBannerText" Text="Update available" FontSize="12"
+                                   VerticalAlignment="Center" Foreground="#F0FFFFFF"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button x:Name="UpdateNotesToggleBtn" Style="{StaticResource Win11IconButton}" Content="What's new"
+                                    FontSize="11.5" Padding="8,3" Margin="0,0,4,0" Click="UpdateNotesToggleBtn_Click"/>
+                            <Button x:Name="UpdateNowBtn" Style="{StaticResource Win11PillButton}" Content="Update now"
+                                    Padding="10,3" Margin="0,0,4,0" Click="UpdateNowBtn_Click"/>
+                            <Button Style="{StaticResource Win11IconButton}" Padding="6,3" Click="DismissUpdateBtn_Click" ToolTip="Dismiss for this version">
+                                <TextBlock Text="&#xE711;" FontFamily="{StaticResource IconFont}" FontSize="10"/>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock x:Name="UpdateNotesText" Visibility="Collapsed"
+                               FontSize="11.5" Foreground="#CCFFFFFF" TextWrapping="Wrap"
+                               Margin="0,6,0,2" LineHeight="17"/>
+                </StackPanel>
             </Border>
             </StackPanel>
 

@@ -12,7 +12,7 @@ public class WindowsSettingsService
         _entries = BuildCatalog();
     }
 
-    public List<SearchItem> Search(string query, int maxResults = 8)
+    public List<SearchItem> Search(string query, int maxResults = 8, AppSettings? settings = null)
     {
         if (string.IsNullOrWhiteSpace(query)) return new List<SearchItem>();
         var q = query.Trim().ToLowerInvariant();
@@ -37,6 +37,10 @@ public class WindowsSettingsService
 
             if (score > 0)
             {
+                double usage = settings?.GetDecayedUsageScore(item.Name) ?? 0;
+                if (usage > 0)
+                    score += Math.Min(120.0, Math.Log2(usage + 1.0) * 30.0);
+
                 hits.Add(new SearchItem
                 {
                     Name = item.Name,

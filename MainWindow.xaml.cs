@@ -711,10 +711,10 @@ public partial class MainWindow : Window
             var combined = new List<SearchItem>();
 
             if (filter is "All" or "Apps")
-                combined.AddRange(_apps.SearchApps(query, filter == "Apps" ? 25 : 4));
+                combined.AddRange(_apps.SearchApps(query, _settings, filter == "Apps" ? 25 : 4));
 
             if (filter is "All" or "Settings")
-                combined.AddRange(_winSettings.Search(query, filter == "Settings" ? 25 : 4));
+                combined.AddRange(_winSettings.Search(query, filter == "Settings" ? 25 : 4, _settings));
 
             if (filter is "All" or "Files" or "Folders")
                 combined.AddRange(_everything.Search(query, _settings, filter));
@@ -1101,13 +1101,30 @@ public partial class MainWindow : Window
             HideMenu();
     }
 
-    public void ShowUpdateAvailable(UpdateInfo info)
+    public void ShowUpdateAvailable(UpdateInfo info, bool ignoreDismissed = false)
     {
+        if (!ignoreDismissed &&
+            !string.IsNullOrEmpty(_settings.DismissedUpdateTag) &&
+            _settings.DismissedUpdateTag.Equals(info.TagName, StringComparison.OrdinalIgnoreCase))
+            return;
+
         _pendingUpdate = info;
-        UpdateBannerText.Text = $"Update available: v{info.LatestVersion} (current: v{UpdateCheckService.CurrentVersion})";
+        UpdateBannerText.Text = $"Update available: v{info.LatestVersion}";
+        UpdateNotesText.Text = info.ReleaseNotes;
+        UpdateNotesText.Visibility = Visibility.Collapsed;
+        UpdateNotesToggleBtn.Content = "What's new";
+        UpdateNotesToggleBtn.Visibility = Visibility.Visible;
         UpdateNowBtn.Content = "Update now";
         UpdateNowBtn.IsEnabled = true;
+        UpdateNowBtn.Visibility = Visibility.Visible;
         UpdateBanner.Visibility = Visibility.Visible;
+    }
+
+    private void UpdateNotesToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        bool show = UpdateNotesText.Visibility != Visibility.Visible;
+        UpdateNotesText.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        UpdateNotesToggleBtn.Content = show ? "Hide notes" : "What's new";
     }
 
     private async void CheckForUpdatesBtn_Click(object sender, RoutedEventArgs e)
@@ -1118,15 +1135,16 @@ public partial class MainWindow : Window
 
     public async Task CheckForUpdatesInteractiveAsync()
     {
-        UpdateBannerText.Text = $"Checking for updates... (current: v{UpdateCheckService.CurrentVersion})";
+        UpdateBannerText.Text = $"Checking for updates... (v{UpdateCheckService.CurrentVersion})";
         UpdateNowBtn.Visibility = Visibility.Collapsed;
+        UpdateNotesToggleBtn.Visibility = Visibility.Collapsed;
+        UpdateNotesText.Visibility = Visibility.Collapsed;
         UpdateBanner.Visibility = Visibility.Visible;
 
         var info = await UpdateCheckService.CheckForUpdateAsync();
         if (info != null)
         {
-            UpdateNowBtn.Visibility = Visibility.Visible;
-            ShowUpdateAvailable(info);
+            ShowUpdateAvailable(info, ignoreDismissed: true);
         }
         else
         {
@@ -1145,6 +1163,11 @@ public partial class MainWindow : Window
 
     private void DismissUpdateBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_pendingUpdate != null && !string.IsNullOrEmpty(_pendingUpdate.TagName))
+        {
+            _settings.DismissedUpdateTag = _pendingUpdate.TagName;
+            _settings.Save();
+        }
         UpdateBanner.Visibility = Visibility.Collapsed;
     }
 

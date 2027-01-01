@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace Win11SearchMenu.Services;
 
-public record UpdateInfo(Version LatestVersion, string TagName, string ReleaseUrl, string? InstallerUrl);
+public record UpdateInfo(Version LatestVersion, string TagName, string ReleaseUrl, string? InstallerUrl, string ReleaseNotes);
 
 public static class UpdateCheckService
 {
@@ -69,12 +69,29 @@ public static class UpdateCheckService
                 }
             }
 
-            return new UpdateInfo(latestNorm, tag, htmlUrl, installerUrl);
+            string rawNotes = root.TryGetProperty("body", out var b) ? (b.GetString() ?? "") : "";
+            string cleanNotes = FormatReleaseNotes(rawNotes);
+
+            return new UpdateInfo(latestNorm, tag, htmlUrl, installerUrl, cleanNotes);
         }
         catch
         {
             return null;
         }
+    }
+
+    private static string FormatReleaseNotes(string markdown)
+    {
+        if (string.IsNullOrWhiteSpace(markdown)) return "Bug fixes and improvements.";
+        var lines = markdown
+            .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .Where(l => !l.StartsWith("#"))
+            .Select(l => l.Replace("**", "").Replace("`", ""))
+            .Select(l => l.StartsWith("- ") ? "• " + l[2..] : l)
+            .Take(6);
+        string text = string.Join(Environment.NewLine, lines);
+        return string.IsNullOrWhiteSpace(text) ? "Bug fixes and improvements." : text;
     }
 
     public static async Task DownloadAndLaunchInstallerAsync(UpdateInfo info)
