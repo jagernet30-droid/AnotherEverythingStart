@@ -1,6 +1,6 @@
 ; Inno Setup 6 Script for AnotherEverythingStart
 #define MyAppName "AnotherEverythingStart"
-#define MyAppVersion "1.0.5"
+#define MyAppVersion "1.0.6"
 #define MyAppPublisher "AnotherEverythingStart"
 #define MyAppExeName "AnotherEverythingStart.exe"
 
@@ -40,10 +40,11 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"" --startup"; Flags: uninsdeletevalue; Tasks: autostart
+; Clean up legacy slower HKCU\Run entry in favor of High-Priority Logon Scheduled Task
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "{#MyAppName}"; Flags: deletevalue; Tasks: autostart
 
 [Run]
-Filename: "schtasks.exe"; Parameters: "/Create /F /SC ONLOGON /TN ""{#MyAppName}"" /TR ""\""{app}\{#MyAppExeName}\"" --startup"""; Flags: runhidden; Tasks: autostart
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command ""$a = New-ScheduledTaskAction -Execute '{app}\{#MyAppExeName}' -Argument '--startup'; $t = New-ScheduledTaskTrigger -AtLogOn -User ($env:USERDOMAIN + '\' + $env:USERNAME); $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -Priority 4; Register-ScheduledTask -TaskName '{#MyAppName}' -Action $a -Trigger $t -Settings $s -Force"""; Flags: runhidden; Tasks: autostart
 Filename: "cmd.exe"; Parameters: "/c where winget >nul 2>&1 && (if not exist ""%ProgramFiles%\Everything\Everything.exe"" winget install --id voidtools.Everything --exact --accept-package-agreements --accept-source-agreements) && (if exist ""%ProgramFiles%\Everything\Everything.exe"" start """" ""%ProgramFiles%\Everything\Everything.exe"" -startup)"; StatusMsg: "Installing and starting Voidtools Everything..."; Flags: runhidden waituntilterminated; Tasks: everything
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
 

@@ -483,8 +483,9 @@ public class AppsAndRecentService
 
     public static void RecordLaunch(SearchItem item, AppSettings settings)
     {
-        if (item.Category is not (SearchCategory.App or SearchCategory.Setting) || string.IsNullOrWhiteSpace(item.Name)) return;
-        settings.RecordUsage(item.Name);
+        string key = item.IsFileOrFolder ? item.FullPath : item.Name;
+        if (string.IsNullOrWhiteSpace(key)) return;
+        settings.RecordUsage(key);
         settings.Save();
     }
 

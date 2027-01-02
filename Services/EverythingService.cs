@@ -134,7 +134,7 @@ public class EverythingService
                         try { mod = DateTime.FromFileTime(ft); } catch { }
                     }
 
-                    double score = ComputeRelevance(name, fullPath, qLower, isFolder, mod, userProfile);
+                    double score = ComputeRelevance(name, fullPath, qLower, isFolder, mod, userProfile, settings);
 
                     results.Add(new SearchItem
                     {
@@ -162,25 +162,23 @@ public class EverythingService
             .ToList();
     }
 
-    private static double ComputeRelevance(string name, string fullPath, string qLower, bool isFolder, DateTime? mod, string userProfile)
+    private static double ComputeRelevance(string name, string fullPath, string qLower, bool isFolder, DateTime? mod, string userProfile, AppSettings settings)
     {
         string nameLower = name.ToLowerInvariant();
         string stemLower = Path.GetFileNameWithoutExtension(nameLower);
         double score = 0;
 
+        bool isPrefixOrExact = nameLower == qLower || stemLower == qLower || nameLower.StartsWith(qLower);
         if (nameLower == qLower || stemLower == qLower) score += 950;
         else if (nameLower.StartsWith(qLower)) score += 620;
         else if (nameLower.Contains($" {qLower}") || nameLower.Contains($"_{qLower}") || nameLower.Contains($"-{qLower}")) score += 380;
         else if (nameLower.Contains(qLower)) score += 180;
         else score += 40;
 
-        // De-prioritize developer/asset/config noise files (.json, .svg, .js, .dll, .inf, .lnk) unless specifically searched
-        if (!isFolder)
-        {
-            var ext = Path.GetExtension(nameLower);
-            if (ext is ".json" or ".svg" or ".js" or ".map" or ".dll" or ".inf" or ".xml" or ".ini" or ".log")
-                score -= 220;
-        }
+        // De-prioritize developer/asset/config noise files (.json, .svg, .js, .dll, .inf, .xml, .ini, .log)
+        string ext = isFolder ? "" : Path.GetExtension(nameLower);
+        if (!isFolder && ext is ".json" or ".svg" or ".js" or ".map" or ".dll" or ".inf" or ".xml" or ".ini" or ".log")
+            score -= 220;
 
         // Prefer shallower, cleaner paths
         int depth = fullPath.Count(c => c == '\\');
@@ -201,6 +199,21 @@ public class EverythingService
         }
 
         if (isFolder) score += 10;
+
+        // 14-day frecency boost for files/folders/shortcuts you actually launch repeatedly:
+        // - 1 launch of a .lnk/.exe shortcut promotes it to the top of Files
+        // - 2+ launches of a prefix-matching .lnk/.exe shortcut (e.g. "steam.exe - Shortcut.lnk")
+        //   lets it beat unused apps (1500) to become Best Match, while still losing to exact app matches (1750)!
+        double usage = settings.GetDecayedUsageScore(fullPath);
+        if (usage > 0)
+        {
+            bool isShortcutOrExe = !isFolder && ext is ".lnk" or ".exe" or ".url";
+            if (isShortcutOrExe && isPrefixOrExact && usage >= 1.8)
+                score += 920.0 + Math.Min(120.0, Math.Log2(usage + 1.0) * 30.0);
+            else
+                score += Math.Min(450.0, Math.Log2(usage + 1.0) * 220.0);
+        }
+
         return score;
     }
 }

@@ -1474,9 +1474,26 @@ public partial class MainWindow : Window
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Search");
             ChkHideTaskbarSearch.IsChecked = (key?.GetValue("SearchboxTaskbarMode") as int? ?? 2) == 0;
             using var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-            ChkAutostart.IsChecked = runKey?.GetValue("AnotherEverythingStart") != null;
+            ChkAutostart.IsChecked = HasAutostartTask() || runKey?.GetValue("AnotherEverythingStart") != null;
         }
         catch { }
+    }
+
+    private static bool HasAutostartTask()
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("schtasks.exe", "/Query /TN \"AnotherEverythingStart\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            });
+            p?.WaitForExit(1500);
+            return p?.ExitCode == 0;
+        }
+        catch { return false; }
     }
 
     private void SaveSettingsBtn_Click(object sender, RoutedEventArgs e)
@@ -1501,15 +1518,32 @@ public partial class MainWindow : Window
             using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Search");
             key.SetValue("SearchboxTaskbarMode", ChkHideTaskbarSearch.IsChecked == true ? 0 : 2, RegistryValueKind.DWord);
             using var runKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+            // Remove legacy slower HKCU\Run entry; use High-Priority Logon Scheduled Task (bypasses Win11 10s startup delay)
+            runKey.DeleteValue("AnotherEverythingStart", false);
             if (ChkAutostart.IsChecked == true)
             {
                 string? exePath = Environment.ProcessPath;
                 if (!string.IsNullOrEmpty(exePath))
-                    runKey.SetValue("AnotherEverythingStart", $"\"{exePath}\"");
+                {
+                    string safeExe = exePath.Replace("'", "''");
+                    string ps = $"$a = New-ScheduledTaskAction -Execute '{safeExe}' -Argument '--startup'; " +
+                                "$t = New-ScheduledTaskTrigger -AtLogOn -User ($env:USERDOMAIN + '\\' + $env:USERNAME); " +
+                                "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -Priority 4; " +
+                                "Register-ScheduledTask -TaskName 'AnotherEverythingStart' -Action $a -Trigger $t -Settings $s -Force";
+                    Process.Start(new ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"{ps}\"")
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    });
+                }
             }
             else
             {
-                runKey.DeleteValue("AnotherEverythingStart", false);
+                Process.Start(new ProcessStartInfo("schtasks.exe", "/Delete /F /TN \"AnotherEverythingStart\"")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                });
             }
         }
         catch { }
